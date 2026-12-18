@@ -1,134 +1,179 @@
-import SwiftUI
 import AVFoundation
 import MediaPlayer
 import SonoraCore
+import SwiftUI
 
 @MainActor @Observable final class Player {
-    let store: Store
-    private let engine = AVPlayer()
-    private var observer: Any?
-    private var end: NSObjectProtocol?
-    private var failure: NSObjectProtocol?
-    private var commands: [(MPRemoteCommand,Any)] = []
-    var queue = Queue()
-    var playing = false
-    var volume = 1.0 { didSet { engine.volume = Float(volume) } }
-    var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
-    var position: Double { queue.position }
-    let defaults: UserDefaults
-    init(_ store: Store, defaults: UserDefaults = .standard) {
-        self.store = store
-        self.defaults = defaults
-        if let data = defaults.data(forKey:"queue"), let saved = try? JSONDecoder().decode(Queue.self,from:data) {
-            queue = saved
+  let store: Store
+  private let engine = AVPlayer()
+  private var observer: Any?
+  private var end: NSObjectProtocol?
+  private var failure: NSObjectProtocol?
+  private var commands: [(MPRemoteCommand, Any)] = []
+  var queue = Queue()
+  var playing = false
+  var volume = 1.0 { didSet { engine.volume = Float(volume) } }
+  var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
+  var position: Double { queue.position }
+  let defaults: UserDefaults
+  init(_ store: Store, defaults: UserDefaults = .standard) {
+    self.store = store
+    self.defaults = defaults
+    if let data = defaults.data(forKey: "queue"),
+      let saved = try? JSONDecoder().decode(Queue.self, from: data)
+    {
+      queue = saved
+    }
+    observer = engine.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+    ) { [weak self] time in
+      MainActor.assumeIsolated {
+        guard let self, time.seconds.isFinite, self.engine.currentItem != nil else { return }
+        let save = Int(self.position) != Int(time.seconds)
+        self.queue.position = max(0, time.seconds)
+        if save { self.persist() }
+      }
+    }
+    #if os(iOS)
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+    #endif
+    let remote = MPRemoteCommandCenter.shared()
+    bind(remote.playCommand) { $0.resume() }
+    bind(remote.pauseCommand) { $0.pause() }
+    bind(remote.togglePlayPauseCommand) { $0.toggle() }
+    bind(remote.nextTrackCommand) { $0.step(1) }
+    bind(remote.previousTrackCommand) { $0.step(-1) }
+    let seek = remote.changePlaybackPositionCommand
+    commands.append(
+      (
+        seek,
+        seek.addTarget { [weak self] event in
+          guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
+            return .commandFailed
+          }
+          Task { @MainActor in self?.seek(time) }
+          return .success
         }
-        observer = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds:0.25,preferredTimescale:600),queue:.main) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self, time.seconds.isFinite, self.engine.currentItem != nil else { return }
-                let save = Int(self.position) != Int(time.seconds)
-                self.queue.position = max(0,time.seconds)
-                if save { self.persist() }
-            }
+      ))
+  }
+  func bind(_ command: MPRemoteCommand, _ perform: @escaping @MainActor (Player) -> Void) {
+    commands.append(
+      (
+        command,
+        command.addTarget { [weak self] _ in
+          Task { @MainActor in if let self { perform(self) } }
+          return .success
         }
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback,mode:.default)
-        #endif
-        let remote = MPRemoteCommandCenter.shared()
-        bind(remote.playCommand) { $0.resume() }
-        bind(remote.pauseCommand) { $0.pause() }
-        bind(remote.togglePlayPauseCommand) { $0.toggle() }
-        bind(remote.nextTrackCommand) { $0.step(1) }
-        bind(remote.previousTrackCommand) { $0.step(-1) }
-        let seek = remote.changePlaybackPositionCommand
-        commands.append((seek,seek.addTarget { [weak self] event in
-            guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
-            Task { @MainActor in self?.seek(time) }
-            return .success
-        }))
+      ))
+  }
+  func persist() {
+    defaults.set(try? JSONEncoder().encode(queue), forKey: "queue")
+  }
+  func play(_ songs: [Song], at id: String, shuffle: Bool = false) {
+    queue.ids = songs.map(\.id)
+    if shuffle { queue.ids.shuffle() }
+    queue.index = shuffle ? 0 : (queue.ids.firstIndex(of: id) ?? 0)
+    queue.position = 0
+    load()
+  }
+  func load() {
+    if let end { NotificationCenter.default.removeObserver(end) }
+    if let failure { NotificationCenter.default.removeObserver(failure) }
+    engine.replaceCurrentItem(with: nil)
+    guard let song else {
+      pause()
+      return
     }
-    func bind(_ command: MPRemoteCommand,_ perform:@escaping @MainActor (Player)->Void) {
-        commands.append((command,command.addTarget { [weak self] _ in
-            Task { @MainActor in if let self { perform(self) } }
-            return .success
-        }))
+    let item = AVPlayerItem(url: store.file(song))
+    engine.replaceCurrentItem(with: item)
+    end = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in self?.step(1, ended: true) }
     }
-    func persist() {
-        defaults.set(try? JSONEncoder().encode(queue),forKey:"queue")
+    failure = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        self?.pause()
+        self?.store.error = Problem.invalid.localizedDescription
+      }
     }
-    func play(_ songs:[Song],at id:String,shuffle:Bool = false) {
-        queue.ids = songs.map(\.id)
-        if shuffle { queue.ids.shuffle() }
-        queue.index = shuffle ? 0 : (queue.ids.firstIndex(of:id) ?? 0)
-        queue.position = 0
-        load()
+    store.update { db in
+      db.songs[song.id]?.played = Date()
+      db.songs[song.id]?.plays += 1
     }
-    func load() {
-        if let end { NotificationCenter.default.removeObserver(end) }
-        if let failure { NotificationCenter.default.removeObserver(failure) }
-        engine.replaceCurrentItem(with:nil)
-        guard let song else { pause(); return }
-        let item = AVPlayerItem(url:store.file(song))
-        engine.replaceCurrentItem(with:item)
-        end = NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:item,queue:.main) { [weak self] _ in
-            Task { @MainActor in self?.step(1,ended:true) }
-        }
-        failure = NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:item,queue:.main) { [weak self] _ in
-            Task { @MainActor in self?.pause(); self?.store.error = Problem.invalid.localizedDescription }
-        }
-        store.update { db in
-            db.songs[song.id]?.played = Date()
-            db.songs[song.id]?.plays += 1
-        }
-        if position > 0 { seek(position) }
-        resume()
+    if position > 0 { seek(position) }
+    resume()
+  }
+  func step(_ delta: Int, ended: Bool = false) {
+    if queue.step(delta, ended: ended) {
+      load()
+    } else {
+      pause()
+      seek(0)
     }
-    func step(_ delta:Int, ended:Bool = false) {
-        if queue.step(delta,ended:ended) { load() }
-        else { pause(); seek(0) }
+  }
+  func reconcile() {
+    let id = queue.current
+    let before = queue.ids.prefix(queue.index).filter { store.library.songs[$0] != nil }.count
+    queue.ids.removeAll { store.library.songs[$0] == nil }
+    queue.index = min(before, max(0, queue.ids.count - 1))
+    if queue.current != id {
+      engine.replaceCurrentItem(with: nil)
+      queue.position = 0
+      pause()
     }
-    func reconcile() {
-        let id = queue.current
-        let before = queue.ids.prefix(queue.index).filter { store.library.songs[$0] != nil }.count
-        queue.ids.removeAll { store.library.songs[$0] == nil }
-        queue.index = min(before,max(0,queue.ids.count-1))
-        if queue.current != id { engine.replaceCurrentItem(with:nil); queue.position = 0; pause() }
-        persist()
+    persist()
+  }
+  func toggle() { playing ? pause() : resume() }
+  func resume() {
+    guard song != nil else { return }
+    guard engine.currentItem != nil else {
+      load()
+      return
     }
-    func toggle() { playing ? pause() : resume() }
-    func resume() {
-        guard song != nil else { return }
-        guard engine.currentItem != nil else { load(); return }
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-        engine.play()
-        playing = true
-        announce()
+    #if os(iOS)
+      try? AVAudioSession.sharedInstance().setActive(true)
+    #endif
+    engine.play()
+    playing = true
+    announce()
+  }
+  func pause() {
+    engine.pause()
+    playing = false
+    announce()
+  }
+  func seek(_ seconds: Double) {
+    queue.position = min(max(0, seconds), song?.duration ?? 0)
+    engine.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+    announce()
+  }
+  func announce() {
+    persist()
+    let center = MPNowPlayingInfoCenter.default()
+    guard let song else {
+      center.nowPlayingInfo = nil
+      return
     }
-    func pause() { engine.pause(); playing = false; announce() }
-    func seek(_ seconds: Double) {
-        queue.position = min(max(0,seconds),song?.duration ?? 0)
-        engine.seek(to:CMTime(seconds:position,preferredTimescale:600))
-        announce()
+    var info: [String: Any] = [
+      MPMediaItemPropertyTitle: song.title, MPMediaItemPropertyArtist: song.artist,
+      MPMediaItemPropertyAlbumTitle: song.album, MPMediaItemPropertyPlaybackDuration: song.duration,
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+      MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+    ]
+    if let data = song.artwork, let image = PlatformImage(data: data) {
+      info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
-    func announce() {
-        persist()
-        let center = MPNowPlayingInfoCenter.default()
-        guard let song else { center.nowPlayingInfo = nil; return }
-        var info: [String:Any] = [MPMediaItemPropertyTitle:song.title,MPMediaItemPropertyArtist:song.artist,
-            MPMediaItemPropertyAlbumTitle:song.album,MPMediaItemPropertyPlaybackDuration:song.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime:position,MPNowPlayingInfoPropertyPlaybackRate:playing ? 1.0 : 0.0]
-        if let data = song.artwork, let image = PlatformImage(data:data) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize:image.size) { _ in image }
-        }
-        center.nowPlayingInfo = info
-        #if os(macOS)
-        center.playbackState = playing ? .playing : .paused
-        #endif
-    }
+    center.nowPlayingInfo = info
+    #if os(macOS)
+      center.playbackState = playing ? .playing : .paused
+    #endif
+  }
 }
 #if os(macOS)
-typealias PlatformImage = NSImage
+  typealias PlatformImage = NSImage
 #else
-typealias PlatformImage = UIImage
+  typealias PlatformImage = UIImage
 #endif
