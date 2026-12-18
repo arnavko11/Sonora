@@ -12,5 +12,5 @@ mkdir -p dist
 ditto -c -k --keepParent "$app" dist/SONORA-Simulator.zip
 xcrun simctl install "$phone" "$app"
 xcrun simctl launch "$phone" com.arnavko11.sonora.phone
-sleep 5
+sleep 15
 xcrun simctl io "$phone" screenshot dist/Launch.png

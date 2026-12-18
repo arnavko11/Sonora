@@ -86,7 +86,7 @@ extension SyncTests {
     mac.enabled = true
     phone.enabled = true
     let params = NWParameters.tcp
-    params.acceptLocalOnly = true
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     let listener = try NWListener(using: params)
     let ready = expectation(description: "Listener has bound a TCP port")
     listener.stateUpdateHandler = { state in
