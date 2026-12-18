@@ -1,0 +1,75 @@
+name: Publish SONORA installer
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful SONORA Apple run on main
+        type: string
+        required: true
+      tag:
+        description: New release tag, e.g. v1.0.0-beta.1
+        type: string
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Identify successful main build
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          repo="repos/$GH_REPO"
+          run=$(gh api "$repo/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GH_REPO" '.conclusion=="success" and .event=="push" and .head_branch=="main" and .path==".github/workflows/apple.yml" and .head_repository.full_name==$repo' <<<"$run"
+          echo "COMMIT=$(jq -r .head_sha <<<"$run")" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: SONORA-Mac
+          path: dist
+      - name: Verify disk image and build installer
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c dist/SONORA.dmg.sha256
+          hdiutil verify dist/SONORA.dmg
+          mount="$RUNNER_TEMP/sonora"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dist/SONORA.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/SONORA.app"
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/SONORA"
+          productbuild --component "$app" /Applications dist/SONORA.pkg
+          pkgutil --expand-full dist/SONORA.pkg "$RUNNER_TEMP/expanded"
+          restored=$(find "$RUNNER_TEMP/expanded" -type d -name SONORA.app -print -quit)
+          test -n "$restored"
+          codesign --verify --deep --strict "$restored"
+          cmp "$app/Contents/MacOS/SONORA" "$restored/Contents/MacOS/SONORA"
+          cd dist
+          shasum -a 256 SONORA.pkg SONORA.dmg > SHA256SUMS.txt
+      - name: Publish verified beta
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          SONORA for macOS 15 or later supports Apple silicon and Intel Macs.
+
+          Download **SONORA.pkg** to install in Applications, or use **SONORA.dmg** for drag-and-drop installation. Choose one. SHA256SUMS.txt contains both checksums.
+
+          **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation. Spotify imports and licensed lyrics require provider configuration. This release includes no signed iPhone IPA.
+          NOTES
+          printf '\n[Build and test results](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$RUN_ID" >> notes.md
+          gh release create "$TAG" SONORA.pkg SONORA.dmg SHA256SUMS.txt --target "$COMMIT" --prerelease --title "SONORA ${TAG#v}" --notes-file notes.md
+          gh release view "$TAG" --json url,assets
