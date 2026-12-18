@@ -134,6 +134,7 @@ import SwiftUI
       Task { @MainActor in
         guard let self, let channel else { return }
         switch state {
+        case .waiting(let error): self.status = error.localizedDescription
         case .failed, .cancelled: self.fail(channel, Problem.disconnected)
         default: break
         }

@@ -86,8 +86,9 @@ extension SyncTests {
     mac.enabled = true
     phone.enabled = true
     let params = NWParameters.tcp
-    params.requiredInterfaceType = .loopback
+    params.acceptLocalOnly = true
     let listener = try NWListener(using: params)
+    listener.stateUpdateHandler = { print("Test listener", $0) }
     defer {
       mac.stop()
       phone.stop()
