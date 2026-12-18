@@ -1,0 +1,176 @@
+import AVFoundation
+import SwiftData
+import SwiftUI
+import CryptoKit
+import SonoraCore
+import ImageIO
+import UniformTypeIdentifiers
+
+@Model final class Record {
+    @Attribute(.unique) var key: String
+    @Attribute(.externalStorage) var payload: Data
+    init(_ key: String, _ payload: Data) { self.key = key; self.payload = payload }
+}
+
+enum Media {
+    static func hash(_ file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var digest = SHA256()
+        while let block = try handle.read(upToCount: 512*1024), !block.isEmpty {
+            try Task.checkCancellation()
+            digest.update(data: block)
+        }
+        return digest.finalize().map { String(format:"%02x",$0) }.joined()
+    }
+    static func size(_ url: URL) -> Int64 {
+        (try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+    }
+    static func extract(_ url: URL) async throws -> Song {
+        let asset = AVURLAsset(url:url)
+        guard try await asset.load(.isPlayable), try await !asset.loadTracks(withMediaType:.audio).isEmpty else { throw Problem.invalid }
+        var song = Song(id:try hash(url),ext:url.pathExtension.lowercased(),bytes:size(url),title:url.deletingPathExtension().lastPathComponent)
+        song.duration = try await asset.load(.duration).seconds
+        guard song.valid else { throw Problem.invalid }
+        let metadata = try await asset.load(.metadata)
+        for item in metadata {
+            switch item.commonKey {
+            case .commonKeyTitle: song.title = (try? await item.load(.stringValue)) ?? song.title
+            case .commonKeyArtist: song.artist = (try? await item.load(.stringValue)) ?? song.artist
+            case .commonKeyAlbumName: song.album = (try? await item.load(.stringValue)) ?? song.album
+            case .commonKeyArtwork:
+                if let data = try? await item.load(.dataValue),
+                   let source = CGImageSourceCreateWithData(data as CFData,nil),
+                   let image = CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:900] as CFDictionary) {
+                    let output = NSMutableData()
+                    if let writer = CGImageDestinationCreateWithData(output,UTType.jpeg.identifier as CFString,1,nil) {
+                        CGImageDestinationAddImage(writer,image,nil)
+                        if CGImageDestinationFinalize(writer) { song.artwork = output as Data }
+                    }
+                }
+            default:
+                if item.identifier?.rawValue.lowercased().contains("gnre") == true || item.identifier?.rawValue.contains("TCON") == true {
+                    song.genre = (try? await item.load(.stringValue)) ?? song.genre
+                }
+            }
+        }
+        return song
+    }
+}
+
+@MainActor @Observable public final class Store {
+    var library = Library()
+    var error: String?
+    var status = ""
+    var lyricsState: [String:String] = [:]
+    let root: URL
+    private let database: ModelContainer
+    private var records: [String:Record] = [:]
+    private let encoder = JSONEncoder()
+    var songs: [Song] { library.songs.values.sorted { $0.added > $1.added } }
+    init(directory: URL = URL.applicationSupportDirectory.appending(path:"SONORA"), memory: Bool = false) throws {
+        root = directory
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        database = try ModelContainer(for:Record.self, configurations:ModelConfiguration(isStoredInMemoryOnly:memory))
+        database.mainContext.autosaveEnabled = false
+        let decoder = JSONDecoder()
+        for row in try database.mainContext.fetch(FetchDescriptor<Record>()) {
+            records[row.key] = row
+            if row.key == "library" { library = try decoder.decode(Library.self,from:row.payload) }
+        }
+        for (key,row) in records where key != "library" {
+            let song = try decoder.decode(Song.self,from:row.payload)
+            guard song.valid, song.id == key else { throw Problem.invalid }
+            library.songs[key] = song
+        }
+    }
+    func file(_ song: Song) -> URL { root.appending(path:song.id+"."+song.ext) }
+    func partial(_ song: Song) -> URL { root.appending(path:song.id+".partial") }
+    func commit(_ change: (inout Library)->Void) throws {
+        var next = library
+        change(&next)
+        let context = database.mainContext
+        var index = records
+        func write<T:Encodable>(_ key:String, _ value:T) throws {
+            let data = try encoder.encode(value)
+            if let row = index[key] { row.payload = data }
+            else {
+                let row = Record(key,data)
+                context.insert(row)
+                index[key] = row
+            }
+        }
+        do {
+            for (key,value) in next.songs where library.songs[key] != value { try write(key,value) }
+            for key in library.songs.keys where next.songs[key] == nil {
+                if let row = index.removeValue(forKey:key) { context.delete(row) }
+            }
+            var header = next
+            header.songs = [:]
+            try write("library",header)
+            try context.save()
+            records = index
+            library = next
+        } catch { context.rollback(); throw error }
+    }
+    func update(_ change: (inout Library)->Void) {
+        do { try commit(change) } catch { self.error = error.localizedDescription }
+    }
+    func delete(_ ids: Set<String>) throws {
+        let files = ids.compactMap { library.songs[$0] }.map(file)
+        try commit { $0.remove(ids) }
+        for file in files where FileManager.default.fileExists(atPath:file.path) {
+            try FileManager.default.removeItem(at:file)
+        }
+    }
+    func install(_ url: URL, spotify: String? = nil, list: UUID? = nil) async throws -> Song {
+        let staging = root.appending(path:UUID().uuidString).appendingPathExtension(url.pathExtension)
+        defer { try? FileManager.default.removeItem(at:staging) }
+        try await Task.detached { try FileManager.default.copyItem(at:url,to:staging) }.value
+        var song = try await Media.extract(staging)
+        try Task.checkCancellation()
+        if song.title == staging.deletingPathExtension().lastPathComponent { song.title = url.deletingPathExtension().lastPathComponent }
+        song.spotify = spotify
+        if let old = library.songs[song.id] { song.ext = old.ext }
+        let target = file(song)
+        if !FileManager.default.fileExists(atPath:target.path) { try FileManager.default.moveItem(at:staging,to:target) }
+        try commit { db in
+            db.insert(song)
+            if let list, let i = db.lists.firstIndex(where: { $0.id == list }) { db.lists[i].add(song.id) }
+        }
+        if spotify != nil { lookup(song) }
+        return song
+    }
+    func importFiles(_ urls:[URL]) async {
+        var count = 0
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            var files = [url]
+            if (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
+                files = (FileManager.default.enumerator(at:url,includingPropertiesForKeys:nil,options:[.skipsHiddenFiles,.skipsPackageDescendants])?.allObjects as? [URL] ?? []).filter {
+                    UTType(filenameExtension:$0.pathExtension)?.conforms(to:.audio) == true
+                }
+            }
+            for item in files {
+                status = item.lastPathComponent
+                do { _ = try await install(item); count += 1 }
+                catch { self.error = item.lastPathComponent + " • " + error.localizedDescription }
+            }
+        }
+        status = "Processed \(count) files"
+    }
+    func lookup(_ song: Song, provider: LyricsProvider? = nil) {
+        let service = provider ?? LicensedProvider(endpoint: UserDefaults.standard.string(forKey:"lyricsURL") ?? "",token:Vault.read("genius") ?? "")
+        lyricsState[song.id] = "Searching"
+        Task {
+            do {
+                let lyrics = try await service.fetch(song)
+                guard library.songs[song.id]?.title == song.title, library.songs[song.id]?.artist == song.artist else { return }
+                try commit { $0.songs[song.id]?.lyrics = lyrics }
+                lyricsState[song.id] = "Found"
+            } catch Problem.missing { lyricsState[song.id] = "Not found" }
+            catch { lyricsState[song.id] = error.localizedDescription }
+        }
+    }
+}
