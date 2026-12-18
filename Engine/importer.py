@@ -1,5 +1,6 @@
 """SONORA spotDL worker. Only protocol messages may reach stdout."""
 import contextlib
+from dataclasses import replace
 import errno
 import importlib.metadata
 import json
@@ -119,7 +120,10 @@ def recover_tags(song):
     if not file.is_file() or file.is_symlink():
         return None
     try:
-        embed_metadata(file, song, skip_album_art=True)
+        # Mutagen rejects None for text frames, even for optional Spotify fields.
+        tags = replace(song, publisher=song.publisher or "", date=song.date or "",
+                       isrc=song.isrc or "")
+        embed_metadata(file, tags, skip_album_art=True)
     except Exception:
         return None
     return file

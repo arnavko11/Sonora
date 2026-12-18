@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 import os
 import signal
@@ -147,6 +148,24 @@ class ImportTests(unittest.TestCase):
         with patch.object(importer, "emit") as emit:
             importer.import_track(song, client)
             emit.assert_called_once_with("failed", name="Echo", reason="Audio conversion failed")
+
+    def test_missing_tag_fields(self):
+        @dataclass
+        class Track:
+            song_id: str = "a" * 22
+            publisher: str = None
+            date: str = None
+            isrc: str = None
+
+        metadata = unittest.mock.Mock()
+        with patch.dict(sys.modules, {"spotdl.utils.metadata": metadata}), \
+             patch.object(Path, "is_file", return_value=True), \
+             patch.object(Path, "is_symlink", return_value=False):
+            song = Track()
+            self.assertEqual(importer.recover_tags(song), Path(song.song_id + ".mp3"))
+            tags = metadata.embed_metadata.call_args.args[1]
+            self.assertEqual((tags.publisher, tags.date, tags.isrc), ("", "", ""))
+            self.assertIsNone(song.publisher)
 
     def test_worker_cancellation(self):
         with tempfile.TemporaryDirectory() as root, subprocess.Popen(
