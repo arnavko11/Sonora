@@ -127,10 +127,13 @@ struct Shell: View {
       #if os(iOS)
         .fullScreenCover(isPresented: $model.expanded) { NowPlaying() }
       #else
+        .allowsHitTesting(!model.expanded)
+        .accessibilityHidden(model.expanded)
+        .toolbar(model.expanded ? .hidden : .automatic, for: .windowToolbar)
         .overlay {
           if model.expanded {
             NowPlaying().background(.black).transition(.move(edge: .bottom))
-            .onExitCommand { model.expanded = false }
+              .onExitCommand { model.expanded = false }
           }
         }
         .animation(.spring(duration: 0.36), value: model.expanded)

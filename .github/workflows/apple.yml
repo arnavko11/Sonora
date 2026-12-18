@@ -17,6 +17,10 @@ jobs:
       - run: Scripts/select-xcode.sh
       - run: python3 -m unittest discover Engine
       - run: swift test
+      - name: Check live LRCLIB lookup
+        timeout-minutes: 2
+        continue-on-error: true
+        run: SONORA_LIVE_LYRICS=1 swift test --skip-build --filter LiveLyricsTests
   mac:
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -53,6 +57,22 @@ jobs:
       - run: Scripts/select-xcode.sh
       - name: Build for physical iPhones without signing
         run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAPhone -configuration Release -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned device IPA
+        run: |
+          set -euo pipefail
+          app=DerivedData/Build/Products/Release-iphoneos/SONORA.app
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          lipo "$app/SONORA" -verify_arch arm64
+          mkdir -p dist Payload
+          ditto "$app" Payload/SONORA.app
+          ditto -c -k --norsrc --keepParent Payload dist/SONORA-unsigned.ipa
+          unzip -tq dist/SONORA-unsigned.ipa
+          shasum -a 256 dist/SONORA-unsigned.ipa > dist/SONORA-unsigned.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SONORA-iPhone
+          path: dist/SONORA-unsigned.ipa*
+          if-no-files-found: error
   simulator:
     runs-on: macos-15
     timeout-minutes: 25

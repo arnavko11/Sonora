@@ -67,93 +67,111 @@ struct Mini: View {
 }
 struct NowPlaying: View {
   @Environment(Model.self) var model
-  @Environment(\.dismiss) var dismiss
+  #if os(macOS)
+    private let layout = AnyLayout(HStackLayout(spacing: 52))
+    private let contentWidth: CGFloat = 1080
+    private let contentHeight: CGFloat = 640
+    private let titleFont = Font.largeTitle.bold()
+  #else
+    private let layout = AnyLayout(VStackLayout(spacing: 16))
+    private let contentWidth: CGFloat = 560
+    private let contentHeight: CGFloat = .infinity
+    private let titleFont = Font.title2.bold()
+  #endif
   @State var panel = 0
   var body: some View {
     @Bindable var player = model.player
     VStack(spacing: 16) {
-      HStack {
-        Button("Close", systemImage: "chevron.down") { model.expanded = false }.labelStyle(
-          .iconOnly)
+      HStack(spacing: 14) {
+        Button("Close", systemImage: "chevron.down") { model.expanded = false }
+          .frame(width: 32, height: 32)
         #if os(macOS)
           Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
             NSApp.keyWindow?.toggleFullScreen(nil)
-          }.labelStyle(.iconOnly)
+          }.frame(width: 32, height: 32)
         #endif
         Spacer()
-        Text("NOW PLAYING").font(.caption.bold()).tracking(2)
-        Spacer()
         Output().frame(width: 32, height: 32)
-      }.buttonStyle(.plain)
+      }
+      .labelStyle(.iconOnly).font(.title3)
+      .overlay {
+        Text("NOW PLAYING").font(.caption.bold()).tracking(2).foregroundStyle(.secondary)
+      }
       if let song = player.song {
-        Group {
-          if panel == 0 {
-            Cover(song: song, radius: 22).shadow(color: .black.opacity(0.32), radius: 26, y: 14)
-              .scaleEffect(player.playing ? 1 : 0.9).animation(
-                .spring(duration: 0.4), value: player.playing)
-          } else if panel == 1 {
-            LyricsView()
-          } else {
-            List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
-              Button(model.store.library.songs[id]?.title ?? "Unavailable") {
-                player.queue.index = index
-                player.queue.position = 0
-                player.load()
-              }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
-            }.scrollContentBackground(.hidden)
-          }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        HStack {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(song.title).font(.title2.bold())
-            Text(song.artist).foregroundStyle(.secondary)
-          }.lineLimit(1)
-          Spacer()
-          Button("Favorite", systemImage: song.favorite ? "heart.fill" : "heart") {
-            model.favorite(song)
-          }.labelStyle(.iconOnly)
-        }
-        VStack {
-          Slider(
-            value: Binding(get: { min(player.position, song.duration) }, set: { player.seek($0) }),
-            in: 0...song.duration
-          ).accessibilityLabel("Position")
-          HStack {
-            Text(clock(player.position))
-            Spacer()
-            Text(clock(song.duration))
-          }.font(.caption.monospacedDigit())
-        }
-        Transport().padding(16).glass(40)
-        HStack(spacing: 20) {
-          Button("Shuffle", systemImage: "shuffle") {
-            if player.queue.index + 1 < player.queue.ids.count {
-              player.queue.ids[(player.queue.index + 1)...].shuffle()
+        layout {
+          Group {
+            if panel == 0 {
+              Cover(song: song, radius: 22).shadow(color: .black.opacity(0.32), radius: 26, y: 14)
+                .scaleEffect(player.playing ? 1 : 0.9).animation(
+                  .spring(duration: 0.4), value: player.playing)
+            } else if panel == 1 {
+              LyricsView()
+            } else {
+              List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
+                Button(model.store.library.songs[id]?.title ?? "Unavailable") {
+                  player.queue.index = index
+                  player.queue.position = 0
+                  player.load()
+                }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
+              }.scrollContentBackground(.hidden)
             }
-            player.persist()
-          }
-          Button("Repeat", systemImage: player.queue.mode == .one ? "repeat.1" : "repeat") {
-            player.queue.mode =
-              player.queue.mode == .off ? .all : player.queue.mode == .all ? .one : .off
-            player.persist()
-          }.foregroundStyle(player.queue.mode == .off ? Color.white : .pink)
-          Spacer()
-          Button("Lyrics", systemImage: "quote.bubble") { panel = panel == 1 ? 0 : 1 }.opacity(
-            panel == 1 ? 1 : 0.7)
-          Button("Queue", systemImage: "list.bullet") { panel = panel == 2 ? 0 : 2 }.opacity(
-            panel == 2 ? 1 : 0.7)
-        }.labelStyle(.iconOnly).font(.title3)
-        HStack {
-          Image(systemName: "speaker.fill")
-          Slider(value: $player.volume).accessibilityLabel("Volume")
-          Image(systemName: "speaker.wave.3.fill")
+          }.frame(maxWidth: .infinity, maxHeight: .infinity)
+          VStack(spacing: 18) {
+            HStack {
+              VStack(alignment: .leading, spacing: 4) {
+                Text(song.title).font(titleFont).lineLimit(2).minimumScaleFactor(0.8)
+                Text(song.artist).font(.title3).foregroundStyle(.secondary).lineLimit(1)
+              }
+              Spacer()
+              Button("Favorite", systemImage: song.favorite ? "heart.fill" : "heart") {
+                model.favorite(song)
+              }.labelStyle(.iconOnly).font(.title2)
+                .foregroundStyle(song.favorite ? Color.pink : Color.white)
+            }
+            VStack {
+              Slider(
+                value: Binding(get: { min(player.position, song.duration) }, set: { player.seek($0) }),
+                in: 0...song.duration
+              ).accessibilityLabel("Position")
+              HStack {
+                Text(clock(player.position))
+                Spacer()
+                Text(clock(song.duration))
+              }.font(.caption.monospacedDigit())
+            }
+            Transport().padding(16).glass(40)
+            HStack(spacing: 20) {
+              Button("Shuffle", systemImage: "shuffle") {
+                if player.queue.index + 1 < player.queue.ids.count {
+                  player.queue.ids[(player.queue.index + 1)...].shuffle()
+                }
+                player.persist()
+              }
+              Button("Repeat", systemImage: player.queue.mode == .one ? "repeat.1" : "repeat") {
+                player.queue.mode =
+                  player.queue.mode == .off ? .all : player.queue.mode == .all ? .one : .off
+                player.persist()
+              }.foregroundStyle(player.queue.mode == .off ? Color.white : .pink)
+              Spacer()
+              Button("Lyrics", systemImage: "quote.bubble") { panel = panel == 1 ? 0 : 1 }
+                .foregroundStyle(panel == 1 ? Color.pink : Color.white)
+              Button("Queue", systemImage: "list.bullet") { panel = panel == 2 ? 0 : 2 }
+                .foregroundStyle(panel == 2 ? Color.pink : Color.white)
+            }.labelStyle(.iconOnly).font(.title3)
+            HStack {
+              Image(systemName: "speaker.fill")
+              Slider(value: $player.volume).accessibilityLabel("Volume")
+              Image(systemName: "speaker.wave.3.fill")
+            }
+          }.frame(maxWidth: 480)
         }
       }
-    }.buttonStyle(.plain).padding(24).frame(maxWidth: 560).frame(
-      maxWidth: .infinity, maxHeight: .infinity
-    )
+    }
+    .buttonStyle(.plain).padding(24)
+    .frame(maxWidth: contentWidth, maxHeight: contentHeight)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background {
-      Cover(song: player.song).blur(radius: 70).scaleEffect(2.3).overlay(.black.opacity(0.56))
+      PlayerBackdrop()
         .ignoresSafeArea()
     }
     .environment(\.colorScheme, .dark).foregroundStyle(.white).tint(.white)
@@ -163,7 +181,7 @@ struct LyricsView: View {
   @Environment(Model.self) var model
   var body: some View {
     if let song = model.player.song {
-      if let lyrics = song.lyrics {
+      if let lyrics = song.lyrics ?? model.store.displayLyrics[song.id] {
         let active = lyrics.active(model.player.position)
         ScrollViewReader { proxy in
           ScrollView {
@@ -175,15 +193,19 @@ struct LyricsView: View {
                   .opacity(active == nil || active == i ? 1 : 0.46).id(i)
               }
               Text(lyrics.source).font(.caption)
-            }.padding()
+            }.padding().frame(maxWidth: .infinity)
           }.onChange(of: active, initial: true) {
             if let active { withAnimation { proxy.scrollTo(active, anchor: .center) } }
           }
-        }
+        }.id(song.id)
       } else {
         VStack {
           Text(model.store.lyricsState[song.id] ?? "No saved lyrics")
           Button("Look up lyrics") { model.store.lookup(song) }.buttonStyle(.bordered)
+        }.task(id: song.id) {
+          if song.spotify != nil && model.store.lyricsState[song.id] == nil {
+            model.store.lookup(song)
+          }
         }
       }
     } else {

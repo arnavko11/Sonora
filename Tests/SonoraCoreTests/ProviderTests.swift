@@ -55,3 +55,37 @@ final class ProviderTests: XCTestCase {
     } catch Problem.missing {}
   }
 }
+
+extension ProviderTests {
+  func testPublicLyrics() throws {
+    var song = Song(id: "id", ext: "mp3", bytes: 1, title: "Sound")
+    song.artist = "Nova"
+    song.duration = 100
+    let data = Data(#"""
+      [{"trackName":"Sound","artistName":"Other","duration":100,"plainLyrics":"Wrong"},
+       {"trackName":"Sound","artistName":"Nova","duration":100,"syncedLyrics":"[00:02.05] First\n[01:03.20] Next"}]
+      """#.utf8)
+    let lyrics = try PublicLyricsProvider.parse(data, song: song)
+    XCTAssertEqual(lyrics.lines, [Line("First", 2.05), Line("Next", 63.2)])
+    let plain = Data(#"[{"trackName":"Sound","artistName":"Nova","duration":102,"plainLyrics":"One\nTwo"}]"#.utf8)
+    XCTAssertEqual(try PublicLyricsProvider.parse(plain, song: song).lines, [Line("One"), Line("Two")])
+    song.duration = 200
+    XCTAssertThrowsError(try PublicLyricsProvider.parse(data, song: song))
+  }
+}
+
+extension ProviderTests {
+  func testFeaturedLyricsKeepVersionAndPreferTiming() throws {
+    var song = Song(id: "song", ext: "mp3", bytes: 1, title: "Echo (Remix) (feat. Rae)")
+    song.artist = "Nova, Rae"
+    song.duration = 100
+    XCTAssertEqual(PublicLyricsProvider.title(song.title), "Echo (Remix)")
+    XCTAssertEqual(PublicLyricsProvider.primary(song.artist), "Nova")
+    let data = Data(#"""
+      [{"trackName":"Echo","artistName":"Nova","duration":100,"syncedLyrics":"[00:01.00] Original"},
+       {"trackName":"Echo (Remix)","artistName":"Nova","duration":100,"plainLyrics":"Plain"},
+       {"trackName":"Echo (Remix)","artistName":"Nova & Rae","duration":101,"syncedLyrics":"[00:03.00] Timed"}]
+      """#.utf8)
+    XCTAssertEqual(try PublicLyricsProvider.parse(data, song: song).lines, [Line("Timed", 3)])
+  }
+}

@@ -21,7 +21,11 @@ Select a track to play. Tap the mini-player for Now Playing, queue, repeat, shuf
 
 The Python worker is the only automated audio acquisition path. Local imports never invoke spotDL, lyrics lookup or alignment. Dependency pins are in Engine/requirements.txt. The two uv wheel hashes in Scripts/package-mac.sh pin the bundled executable. Review [uv](https://github.com/astral-sh/uv), [spotDL](https://github.com/spotDL/spotify-downloader) and [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) licenses and FFmpeg redistribution terms before distribution.
 
-## Lyrics contract
+## Lyrics
+
+With the endpoint blank, opening the lyrics panel for a Spotify import or choosing **Look up lyrics** searches LRCLIB by title and artist. No key is needed. SONORA checks the duration and displays timed or plain lyrics in memory. Public results are excluded from offline storage and sync.
+
+### Optional licensed endpoint
 
 Configure a licensed provider that authorizes offline storage and transfer to your own iPhone. No lyrics license or hosted endpoint is bundled. Add an optional Genius API token for metadata search. Only Genius receives this bearer token. The configured HTTPS endpoint must accept GET query fields artist, title and, on a validated search match, geniusID. It should return HTTP 404 for an unavailable song or HTTP 200 with JSON in this shape.
 
@@ -37,7 +41,7 @@ Configure a licensed provider that authorizes offline storage and transfer to yo
 }
 ```
 
-Each line can include a numeric seconds field. SONORA discards timing when values are missing, unordered or beyond track duration. Only a matching title and artist with explicit permission are saved. Spotify imports start a lookup automatically. Without configuration, the song is still playable. Use the song menu or lyrics view to retry. Genius search does not grant reproduction rights and the app never scrapes Genius pages.
+Each line can include a numeric seconds field. SONORA discards timing when values are missing, unordered or beyond track duration. Only a matching title and artist with explicit permission are saved. Spotify imports start a lookup automatically. With a blank endpoint, lookup happens when viewing lyrics. Use the song menu or lyrics view to retry. Genius search does not grant reproduction rights and the app never scrapes Genius pages.
 
 No audio is sent to an AI service. On-device speech transcription can diverge from sung words and accompaniment. A reliable aligner would need a vocal model, confidence calibration and licensed evaluation recordings. This version uses provider line timing only and leaves untimed lyrics readable without synthetic timestamps.
 
@@ -52,7 +56,7 @@ Bonjour advertises _sonora._tcp. Network.framework uses TCP with ephemeral Curve
 
 ## Build, test and export
 
-The GitHub Actions workflow runs on pushes to main/work and manual dispatch. It builds a universal Mac application, checks signatures and DMG integrity, compiles the physical-device target without signing, and builds and launches a separate simulator app. Download artifacts from a successful run while retained by GitHub. An iPhone simulator app cannot be installed on a physical device.
+The GitHub Actions workflow runs on pushes to main/work and manual dispatch. It builds a universal Mac application, checks signatures and DMG integrity, packages the physical-device target as SONORA-unsigned.ipa (requires signing before installation), and builds and launches a separate simulator app. Download artifacts from a successful run while retained by GitHub. An iPhone simulator app cannot be installed on a physical device.
 
 ```sh
 swift test

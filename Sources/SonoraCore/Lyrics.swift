@@ -94,3 +94,83 @@ public struct LicensedProvider: LyricsProvider {
     return result.lyrics
   }
 }
+
+/// Display-only results. Never add public lookup results to the synced library.
+public struct PublicLyricsProvider: LyricsProvider {
+  public init() {}
+
+  struct Result: Decodable {
+    let trackName, artistName: String
+    let duration: Double
+    let syncedLyrics, plainLyrics: String?
+  }
+
+  static func key(_ text: String) -> String {
+    text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+      .filter { $0.isLetter || $0.isNumber }
+  }
+
+  // Drop only trailing featured credits. Preserve version labels such as Remix and Live.
+  static func title(_ text: String) -> String {
+    text.replacingOccurrences(
+      of: #"(?i)\s*[\[(](?:feat(?:uring)?|ft)\.?\s+[^)\]]+[)\]]\s*$"#,
+      with: "", options: .regularExpression)
+  }
+
+  static func primary(_ text: String) -> String {
+    text.replacingOccurrences(
+      of: #"(?i)(?:[,;]\s+|\s+(?:feat(?:uring)?\.?|ft\.?|&)\s+).+$"#,
+      with: "", options: .regularExpression)
+  }
+
+  static func parse(_ data: Data, song: Song) throws -> Lyrics {
+    let results = try JSONDecoder().decode([Result].self, from: data)
+    let target = key(title(song.title))
+    let artist = key(primary(song.artist))
+    guard !target.isEmpty, !artist.isEmpty else { throw Problem.missing }
+    let matches = results.filter {
+      abs($0.duration - song.duration) <= 4 && key(title($0.trackName)) == target
+        && key(primary($0.artistName)) == artist
+    }.sorted { abs($0.duration - song.duration) < abs($1.duration - song.duration) }
+    var fallback: Lyrics?
+    for result in matches {
+      var lines: [Line] = []
+      for row in (result.syncedLyrics ?? "").components(separatedBy: .newlines) {
+        guard row.first == "[", let end = row.firstIndex(of: "]") else { continue }
+        let parts = row[..<end].dropFirst().split(separator: ":")
+        guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]),
+          minutes >= 0, (0..<60).contains(seconds)
+        else { continue }
+        let text = row[row.index(after: end)...].trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty { lines.append(Line(text, minutes * 60 + seconds)) }
+      }
+      var lyrics = Lyrics(source: "LRCLIB", lines: lines)
+      if !lines.isEmpty {
+        try lyrics.validate(duration: song.duration)
+        if lyrics.lines.first?.seconds != nil { return lyrics }
+      }
+      if fallback == nil {
+        let plain = (result.plainLyrics ?? "").components(separatedBy: .newlines)
+          .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !plain.isEmpty { lyrics.lines = plain.map { Line($0) } }
+        if !lyrics.lines.isEmpty { fallback = lyrics }
+      }
+    }
+    if let fallback { return fallback }
+    throw Problem.missing
+  }
+
+  private static let session: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpAdditionalHeaders = ["User-Agent": "SONORA/1.0 (https://github.com/arnavko11/Sonora)"]
+    config.timeoutIntervalForRequest = 12
+    return URLSession(configuration: config)
+  }()
+
+  public func fetch(_ song: Song) async throws -> Lyrics {
+    let data = try await LicensedProvider(endpoint: "", token: "", session: Self.session)
+      .request("https://lrclib.net/api/search",
+               query: ["track_name": Self.title(song.title), "artist_name": Self.primary(song.artist)])
+    return try Self.parse(data, song: song)
+  }
+}

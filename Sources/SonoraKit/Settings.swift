@@ -159,10 +159,10 @@ struct SettingsView: View {
         }
       #endif
       Section("Lyrics") {
-        TextField("Licensed HTTPS endpoint", text: $endpoint)
+        TextField("Optional licensed HTTPS endpoint", text: $endpoint)
         SecureField("Optional Genius token", text: $token)
         Text(
-          "Only Spotify imports request lyrics automatically. Timed lines come from the licensed provider. No audio is uploaded for alignment."
+          "By default, opening lyrics for Spotify songs or choosing Look up lyrics sends the title and artist to LRCLIB. Results stay in memory. Configure a licensed endpoint for automatic offline lyrics and sync. Genius only helps identify songs."
         ).font(.caption)
         Button("Save Genius token") {
           do {

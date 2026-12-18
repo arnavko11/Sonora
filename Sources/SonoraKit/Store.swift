@@ -80,6 +80,7 @@ enum Media {
   var library = Library()
   var error: String?
   var status = ""
+  var displayLyrics: [String: Lyrics] = [:]
   var lyricsState: [String: String] = [:]
   let root: URL
   private let database: ModelContainer
@@ -135,6 +136,14 @@ enum Media {
       try write("library", header)
       try context.save()
       records = index
+      for id in Array(lyricsState.keys) {
+        if next.songs[id] == nil || library.songs[id]?.title != next.songs[id]?.title
+          || library.songs[id]?.artist != next.songs[id]?.artist
+        {
+          displayLyrics[id] = nil
+          lyricsState[id] = nil
+        }
+      }
       library = next
     } catch {
       context.rollback()
@@ -180,7 +189,7 @@ enum Media {
       }
       throw error
     }
-    if spotify != nil { lookup(song) }
+    if spotify != nil, !lyricsEndpoint.isEmpty { lookup(song) }
     return song
   }
   func importFiles(_ urls: [URL]) async {
@@ -208,20 +217,34 @@ enum Media {
     }
     status = "Processed \(count) files"
   }
+  var lyricsEndpoint: String {
+    (UserDefaults.standard.string(forKey: "lyricsURL") ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   func lookup(_ song: Song, provider: LyricsProvider? = nil) {
-    let service =
-      provider
-      ?? LicensedProvider(
-        endpoint: UserDefaults.standard.string(forKey: "lyricsURL") ?? "",
-        token: Vault.read("genius") ?? "")
+    guard lyricsState[song.id] != "Searching" else { return }
+    let displayOnly = provider == nil && lyricsEndpoint.isEmpty
+    let service: LyricsProvider
+    if let provider { service = provider }
+    else if displayOnly { service = PublicLyricsProvider() }
+    else { service = LicensedProvider(endpoint: lyricsEndpoint, token: Vault.read("genius") ?? "") }
     lyricsState[song.id] = "Searching"
     Task {
       do {
         let lyrics = try await service.fetch(song)
         guard library.songs[song.id]?.title == song.title,
           library.songs[song.id]?.artist == song.artist
-        else { return }
-        try commit { $0.songs[song.id]?.lyrics = lyrics }
+        else {
+          lyricsState[song.id] = nil
+          return
+        }
+        if displayOnly {
+          displayLyrics[song.id] = lyrics
+        } else {
+          try commit { $0.songs[song.id]?.lyrics = lyrics }
+          displayLyrics[song.id] = nil
+        }
         lyricsState[song.id] = "Found"
       } catch Problem.missing { lyricsState[song.id] = "Not found" } catch {
         lyricsState[song.id] = error.localizedDescription

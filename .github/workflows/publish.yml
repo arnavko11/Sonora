@@ -39,6 +39,19 @@ jobs:
           run-id: ${{ inputs.run_id }}
           name: SONORA-Mac
           path: dist
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: SONORA-iPhone
+          path: dist
+      - name: Verify unsigned device package
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c dist/SONORA-unsigned.ipa.sha256
+          unzip -tq dist/SONORA-unsigned.ipa
+          unzip -p dist/SONORA-unsigned.ipa Payload/SONORA.app/SONORA > "$RUNNER_TEMP/phone"
+          lipo "$RUNNER_TEMP/phone" -verify_arch arm64
       - name: Verify disk image and build installer
         run: |
           set -euo pipefail
@@ -58,7 +71,7 @@ jobs:
           codesign --verify --deep --strict "$restored"
           cmp "$app/Contents/MacOS/SONORA" "$restored/Contents/MacOS/SONORA"
           cd dist
-          shasum -a 256 SONORA.pkg SONORA.dmg > SHA256SUMS.txt
+          shasum -a 256 SONORA.pkg SONORA.dmg SONORA-unsigned.ipa > SHA256SUMS.txt
       - name: Publish verified beta
         working-directory: dist
         run: |
@@ -66,10 +79,12 @@ jobs:
           cat > notes.md <<'NOTES'
           SONORA for macOS 15 or later supports Apple silicon and Intel Macs.
 
-          Download **SONORA.pkg** to install in Applications, or use **SONORA.dmg** for drag-and-drop installation. Choose one. SHA256SUMS.txt contains both checksums.
+          Download **SONORA.pkg** to install in Applications, or use **SONORA.dmg** for drag-and-drop installation. Choose one.
 
-          **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation. Spotify imports and licensed lyrics require provider configuration. This release includes no signed iPhone IPA.
+          **iPhone (iOS 18+).** SONORA-unsigned.ipa requires signing and provisioning before installation. SHA256SUMS.txt covers all three downloads.
+
+          **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation. Public Spotify imports load the track list first and check alternate verified matches. Lyrics can be looked up through LRCLIB without an API key. Now Playing has a two-column Mac layout and a consistent background with Listen Now.
           NOTES
           printf '\n[Build and test results](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$RUN_ID" >> notes.md
-          gh release create "$TAG" SONORA.pkg SONORA.dmg SHA256SUMS.txt --target "$COMMIT" --prerelease --title "SONORA ${TAG#v}" --notes-file notes.md
+          gh release create "$TAG" SONORA.pkg SONORA.dmg SONORA-unsigned.ipa SHA256SUMS.txt --target "$COMMIT" --prerelease --title "SONORA ${TAG#v}" --notes-file notes.md
           gh release view "$TAG" --json url,assets

@@ -138,6 +138,7 @@
         task.standardError = log
         do { try task.run() } catch { throw ImportFailure.runtime }
         var list: UUID?
+        var importedIDs: [String] = []
         var finished = false
         for try await line in output.fileHandleForReading.bytes.lines {
           if cancelled { break }
@@ -168,8 +169,9 @@
               file.range(of: #"^[A-Za-z0-9]+\.mp3$"#, options: .regularExpression) != nil
             else { throw Problem.invalid }
             do {
-              _ = try await store.install(
+              let installed = try await store.install(
                 folder.appending(path: file), spotify: event.source, list: list)
+              importedIDs.append(installed.id)
               complete += 1
               completedTitles.append(name)
             } catch { issues.append(name + " • " + error.localizedDescription) }
@@ -189,7 +191,16 @@
           if worker != nil { throw ImportFailure.stopped }
           throw ImportFailure.startup((try? String(contentsOf: diagnostics, encoding: .utf8)) ?? "")
         }
-        current = "Finished"
+        if let list, !importedIDs.isEmpty {
+          try store.commit { library in
+            guard let index = library.lists.firstIndex(where: { $0.id == list }) else { return }
+            var seen = Set<String>()
+            let ordered = importedIDs + library.lists[index].ids
+            let ids = ordered.filter { library.songs[$0] != nil && seen.insert($0).inserted }
+            library.lists[index].ids = ids
+          }
+        }
+        current = issues.isEmpty ? "Finished" : "Finished with issues"
         if UserDefaults.standard.bool(forKey: "notifications") {
           let content = UNMutableNotificationContent()
           content.title = title

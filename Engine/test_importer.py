@@ -46,17 +46,107 @@ class ImportTests(unittest.TestCase):
 
     def test_playlist_rejects_wrong_artist_and_duration(self):
         song = SimpleNamespace(name="Echo", artist="Artist", duration=100,
-                               list_name="Mix", cover_url=None, url="id")
-        provider = SimpleNamespace(get_download_metadata=lambda *a, **k: dict(
+                               list_name="Mix", list_url="playlist", cover_url=None, url="id")
+        provider = SimpleNamespace(get_results=lambda *a, **k: [], get_download_metadata=lambda *a, **k: dict(
             title="Echo", artist="Other", duration=100))
         downloader = SimpleNamespace(audio_providers=[provider], search=lambda s: "match")
-        client = SimpleNamespace(search=lambda q: [song], downloader=downloader)
-        with patch.object(importer, "emit") as emit:
+        client = SimpleNamespace(downloader=downloader)
+        search = unittest.mock.Mock()
+        search.get_simple_songs.return_value = [song]
+        search.reinit_song.return_value = song
+        with patch.dict(sys.modules, {"spotdl.utils.search": search}), \
+             patch.object(importer, "emit") as emit:
             importer.run("https://open.spotify.com/playlist/"+"x"*22, client)
             self.assertEqual([c.args[0] for c in emit.call_args_list],
                              ["start", "current", "unavailable", "done"])
         self.assertFalse(importer.matches(song, dict(title="Echo", artist="Artist", duration=150)))
         self.assertTrue(importer.matches(song, dict(title="Echo", artist="Artist", duration=101)))
+
+    def test_collection_starts_before_track_lookups(self):
+        for kind in ("album", "playlist", "track"):
+            link = f"https://open.spotify.com/{kind}/" + "x" * 22
+            collection = kind != "track"
+            songs = [SimpleNamespace(name=name, artist="Nova", list_name="Mix" if collection else None,
+                                     list_url=link if collection else None, cover_url=None)
+                     for name in (["A", "B"] if collection else ["A"])]
+            events = []
+            search = unittest.mock.Mock()
+            search.get_simple_songs.return_value = songs
+
+            def refresh(song):
+                events.append(("refresh", song.name))
+                return song
+
+            search.reinit_song.side_effect = refresh
+            client = unittest.mock.Mock()
+            client.downloader.search.side_effect = LookupError()
+            client.downloader.audio_providers = [unittest.mock.Mock()]
+            client.downloader.audio_providers[0].get_results.return_value = []
+            with patch.dict(sys.modules, {"spotdl.utils.search": search}), \
+                 patch.object(importer, "emit", lambda kind, **data:
+                              events.append((kind, data.get("name")))):
+                importer.run(link + "?si=abc", client)
+            search.get_simple_songs.assert_called_once_with([link])
+            expected = [("start", "Mix" if collection else "A")]
+            for song in songs:
+                expected.append(("current", song.name))
+                if collection:
+                    expected.append(("refresh", song.name))
+                expected.append(("unavailable", song.name))
+            self.assertEqual(events, expected + [("done", None)])
+
+    def test_collaboration_preserves_version_and_checks_guests(self):
+        song = SimpleNamespace(name="Echo (Remix) (feat. Guest)", artist="Nova",
+                               artists=["Nova", "Guest"], duration=100)
+        data = dict(track="Echo (Remix)", artist="Nova & Guest", duration=101)
+        self.assertTrue(importer.matches(song, data))
+        self.assertTrue(importer.matches(song, dict(data, artists=["Nova", "Guest"])))
+        self.assertFalse(importer.matches(song, dict(data, track="Echo")))
+        self.assertFalse(importer.matches(song, dict(data, artist="Nova & Stranger")))
+        self.assertFalse(importer.matches(song, dict(data, track="Echo (Remix) (ft. Other)")))
+
+    def test_alternate_verified_sources(self):
+        song = SimpleNamespace(name="Echo", artist="Nova", duration=100, url="source")
+        provider = unittest.mock.Mock()
+        provider.get_results.return_value = [
+            SimpleNamespace(verified=verified, url=url)
+            for verified, url in [(True, "first"), (False, "unverified"),
+                                  (True, "wrong"), (True, "correct")]]
+        provider.get_download_metadata.side_effect = [
+            dict(track="Echo", artist=artist, duration=100) for artist in ["Nova", "Other", "Nova"]]
+        client = unittest.mock.Mock()
+        client.downloader.errors = []
+        client.downloader.audio_providers = [provider]
+        client.downloader.search.return_value = "first"
+        with tempfile.TemporaryDirectory() as root, patch.object(Path, "cwd", return_value=Path(root).resolve()), \
+             patch.object(importer, "emit") as emit:
+            file = Path(root) / "test.mp3"
+            file.write_bytes(b"audio")
+            client.download.side_effect = [(song, None), (song, file)]
+            importer.import_track(song, client)
+            self.assertEqual(client.download.call_count, 2)
+            self.assertEqual(song.download_url, "correct")
+            self.assertEqual([c.args[0] for c in provider.get_download_metadata.call_args_list],
+                             ["first", "wrong", "correct"])
+            emit.assert_called_once_with("file", path="test.mp3", source="source", name="Echo")
+
+    def test_no_output_reports_safe_reason(self):
+        song = SimpleNamespace(name="Echo", artist="Nova", duration=100)
+        client = unittest.mock.Mock()
+        provider = unittest.mock.Mock()
+        client.downloader.audio_providers = [provider]
+        client.downloader.errors = []
+        provider.get_download_metadata.return_value = dict(track="Echo", artist="Nova", duration=100)
+        provider.get_results.return_value = []
+
+        def failed_download(song):
+            client.downloader.errors.append("private URL - FFmpegError: failed to convert")
+            return song, None
+
+        client.download.side_effect = failed_download
+        with patch.object(importer, "emit") as emit:
+            importer.import_track(song, client)
+            emit.assert_called_once_with("failed", name="Echo", reason="Audio conversion failed")
 
     def test_worker_cancellation(self):
         with tempfile.TemporaryDirectory() as root, subprocess.Popen(

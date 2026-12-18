@@ -15,6 +15,14 @@ extension View {
   }
 }
 
+struct PlayerBackdrop: View {
+  var body: some View {
+    LinearGradient(
+      colors: [Color(red: 0.20, green: 0.18, blue: 0.21), Color(white: 0.085)],
+      startPoint: .topLeading, endPoint: .bottomTrailing)
+  }
+}
+
 struct Cover: View {
   let song: Song?
   var radius: CGFloat = 14
@@ -61,7 +69,7 @@ struct Home: View {
             }
           }.padding(28).foregroundStyle(.white)
             .background {
-              Cover(song: lead).blur(radius: 48).scaleEffect(1.8).overlay(.black.opacity(0.46))
+              PlayerBackdrop()
             }
             .clipShape(.rect(cornerRadius: 28))
           shelf("Recently Added", songs)
