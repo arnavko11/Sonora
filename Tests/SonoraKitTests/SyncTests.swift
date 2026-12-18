@@ -88,7 +88,11 @@ extension SyncTests {
     let params = NWParameters.tcp
     params.acceptLocalOnly = true
     let listener = try NWListener(using: params)
-    listener.stateUpdateHandler = { print("Test listener", $0) }
+    let ready = expectation(description: "Listener has bound a TCP port")
+    listener.stateUpdateHandler = { state in
+      if case .ready = state { ready.fulfill() }
+      if case .failed(let error) = state { XCTFail(error.localizedDescription) }
+    }
     defer {
       mac.stop()
       phone.stop()
@@ -98,9 +102,11 @@ extension SyncTests {
       Task { @MainActor in mac.connect(connection, server: true) }
     }
     listener.start(queue: DispatchQueue(label: "test.server"))
-    for _ in 0..<100 where listener.port == nil { try await Task.sleep(for: .milliseconds(50)) }
+    await fulfillment(of: [ready], timeout: 15)
     let port = try XCTUnwrap(listener.port)
-    phone.join(.hostPort(host: "localhost", port: port), using: .tcp)
+    XCTAssertGreaterThan(port.rawValue, 0)
+    print("Loopback server listening on", port.rawValue)
+    phone.join(.hostPort(host: .ipv4(.loopback), port: port), using: .tcp)
     for _ in 0..<200 where source.library.lastSync == nil {
       try await Task.sleep(for: .milliseconds(50))
     }
