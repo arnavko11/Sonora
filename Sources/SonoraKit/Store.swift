@@ -27,7 +27,8 @@ enum Media {
     return digest.finalize().map { String(format: "%02x", $0) }.joined()
   }
   static func size(_ url: URL) -> Int64 {
-    (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+    (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+      ?? 0
   }
   static func extract(_ url: URL) async throws -> Song {
     let asset = AVURLAsset(url: url)
@@ -90,8 +91,11 @@ enum Media {
   ) throws {
     root = directory
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    database = try ModelContainer(
-      for: Record.self, configurations: ModelConfiguration(isStoredInMemoryOnly: memory))
+    let config =
+      memory
+      ? ModelConfiguration(isStoredInMemoryOnly: true)
+      : ModelConfiguration(url: directory.appending(path: "Library.store"), cloudKitDatabase: .none)
+    database = try ModelContainer(for: Record.self, configurations: config)
     database.mainContext.autosaveEnabled = false
     let decoder = JSONDecoder()
     for row in try database.mainContext.fetch(FetchDescriptor<Record>()) {
@@ -159,14 +163,22 @@ enum Media {
     song.spotify = spotify
     if let old = library.songs[song.id] { song.ext = old.ext }
     let target = file(song)
-    if !FileManager.default.fileExists(atPath: target.path) {
+    let created = !FileManager.default.fileExists(atPath: target.path)
+    if created {
       try FileManager.default.moveItem(at: staging, to: target)
     }
-    try commit { db in
-      db.insert(song)
-      if let list, let i = db.lists.firstIndex(where: { $0.id == list }) {
-        db.lists[i].add(song.id)
+    do {
+      try commit { db in
+        db.insert(song)
+        if let list, let i = db.lists.firstIndex(where: { $0.id == list }) {
+          db.lists[i].add(song.id)
+        }
       }
+    } catch {
+      if created && library.songs[song.id] == nil {
+        try? FileManager.default.removeItem(at: target)
+      }
+      throw error
     }
     if spotify != nil { lookup(song) }
     return song

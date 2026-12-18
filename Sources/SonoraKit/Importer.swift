@@ -16,6 +16,7 @@
     var current = ""
     var total = 0
     var complete = 0
+    var completedTitles: [String] = []
     var issues: [String] = []
     var process: Process?
     var worker: Int32?
@@ -42,6 +43,7 @@
       running = true
       cancelled = false
       complete = 0
+      completedTitles = []
       issues = []
       total = 0
       title = "Preparing spotDL"
@@ -111,6 +113,7 @@
               _ = try await store.install(
                 folder.appending(path: file), spotify: event.source, list: list)
               complete += 1
+              completedTitles.append(name)
             } catch { issues.append(name + " • " + error.localizedDescription) }
           case "unavailable": issues.append(name + " • No verified match")
           case "failed": issues.append(name + " • " + (event.reason ?? "Failed"))

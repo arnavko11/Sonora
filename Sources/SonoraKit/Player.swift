@@ -9,6 +9,8 @@ import SwiftUI
   private var observer: Any?
   private var end: NSObjectProtocol?
   private var failure: NSObjectProtocol?
+  private var audioEvents: [NSObjectProtocol] = []
+  private var resumeAfterInterruption = false
   private var commands: [(MPRemoteCommand, Any)] = []
   var queue = Queue()
   var playing = false
@@ -36,6 +38,39 @@ import SwiftUI
     }
     #if os(iOS)
       try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+      let notifications = NotificationCenter.default
+      audioEvents.append(
+        notifications.addObserver(
+          forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] event in
+          guard let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+            reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+          else { return }
+          Task { @MainActor in self?.pause() }
+        })
+      audioEvents.append(
+        notifications.addObserver(
+          forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] event in
+          guard let type = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else {
+            return
+          }
+          let flags = event.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+          Task { @MainActor in
+            guard let self else { return }
+            if type == AVAudioSession.InterruptionType.began.rawValue {
+              self.resumeAfterInterruption = self.playing
+              self.pause()
+            } else {
+              if self.resumeAfterInterruption
+                && AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume)
+              {
+                self.resume()
+              }
+              self.resumeAfterInterruption = false
+            }
+          }
+        })
     #endif
     let remote = MPRemoteCommandCenter.shared()
     bind(remote.playCommand) { $0.resume() }

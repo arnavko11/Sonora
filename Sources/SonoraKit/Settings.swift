@@ -52,9 +52,15 @@ struct Devices: View {
             Text(
               "Copy this private key to your iPhone using a trusted channel. Anyone with the key can receive your selection."
             )
-            Button("Copy pairing key") {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(sync.code, forType: .string)
+            Button("Copy pairing key for one minute") {
+              let pasteboard = NSPasteboard.general
+              pasteboard.clearContents()
+              pasteboard.setString(sync.code, forType: .string)
+              let revision = pasteboard.changeCount
+              Task {
+                try? await Task.sleep(for: .seconds(60))
+                if pasteboard.changeCount == revision { pasteboard.clearContents() }
+              }
             }
             Button("Forget device and change key") { sync.rotate() }
           }
@@ -234,6 +240,11 @@ struct SettingsView: View {
             Text(
               "\(importer.complete) imported • \(importer.total) tracks • \(importer.issues.count) issues"
             )
+            DisclosureGroup("Completed tracks") {
+              ForEach(importer.completedTitles.indices, id: \.self) {
+                Text(importer.completedTitles[$0])
+              }
+            }
             ForEach(importer.issues.indices, id: \.self) { Text(importer.issues[$0]) }
           }
         }

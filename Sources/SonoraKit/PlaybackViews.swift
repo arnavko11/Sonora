@@ -73,7 +73,13 @@ struct NowPlaying: View {
     @Bindable var player = model.player
     VStack(spacing: 16) {
       HStack {
-        Button("Close", systemImage: "chevron.down") { dismiss() }.labelStyle(.iconOnly)
+        Button("Close", systemImage: "chevron.down") { model.expanded = false }.labelStyle(
+          .iconOnly)
+        #if os(macOS)
+          Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+            NSApp.keyWindow?.toggleFullScreen(nil)
+          }.labelStyle(.iconOnly)
+        #endif
         Spacer()
         Text("NOW PLAYING").font(.caption.bold()).tracking(2)
         Spacer()

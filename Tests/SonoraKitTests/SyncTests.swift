@@ -54,3 +54,59 @@ final class SyncTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: target), data)
   }
 }
+
+extension SyncTests {
+  @MainActor func testEncryptedLoopbackSync() async throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = try Store(directory: root.appending(path: "Mac"), memory: true)
+    let destination = try Store(directory: root.appending(path: "Phone"), memory: true)
+    let bytes = Data(repeating: 33, count: 700000)
+    let staging = root.appending(path: "sample")
+    try bytes.write(to: staging)
+    var song = Song(
+      id: try Media.hash(staging), ext: "mp3", bytes: Int64(bytes.count), title: "Protocol test")
+    song.duration = 10
+    song.lyrics = Lyrics(source: "Test", lines: [Line("Test line", 3)])
+    try FileManager.default.moveItem(at: staging, to: source.file(song))
+    try bytes.prefix(100).write(to: destination.partial(song))
+    try source.commit { db in
+      db.insert(song)
+      var playlist = Playlist("Loopback")
+      playlist.add(song.id)
+      db.lists.append(playlist)
+      db.selection.lists.insert(playlist.id)
+      db.selection.auto = true
+    }
+    try destination.commit { $0.selection.wifiOnly = false }
+    let mac = Sync(source)
+    let phone = Sync(destination, remember: { _, _ in })
+    mac.code = Data(repeating: 42, count: 32).base64EncodedString()
+    phone.code = mac.code
+    mac.enabled = true
+    phone.enabled = true
+    let params = NWParameters.tcp
+    params.requiredInterfaceType = .loopback
+    let listener = try NWListener(using: params)
+    defer {
+      mac.stop()
+      phone.stop()
+      listener.cancel()
+    }
+    listener.newConnectionHandler = { connection in
+      Task { @MainActor in mac.connect(connection, server: true) }
+    }
+    listener.start(queue: DispatchQueue(label: "test.server"))
+    for _ in 0..<100 where listener.port == nil { try await Task.sleep(for: .milliseconds(50)) }
+    let port = try XCTUnwrap(listener.port)
+    phone.join(.hostPort(host: "127.0.0.1", port: port))
+    for _ in 0..<200 where source.library.lastSync == nil {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertNotNil(source.library.lastSync, "\(mac.status) / \(phone.status)")
+    XCTAssertEqual(destination.songs.first?.lyrics, song.lyrics)
+    XCTAssertEqual(destination.library.lists.first?.ids, [song.id])
+    XCTAssertEqual(try Data(contentsOf: destination.file(song)), bytes)
+    XCTAssertTrue(destination.songs.first?.synced == true)
+  }
+}

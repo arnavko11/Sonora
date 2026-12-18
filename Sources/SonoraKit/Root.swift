@@ -127,7 +127,13 @@ struct Shell: View {
       #if os(iOS)
         .fullScreenCover(isPresented: $model.expanded) { NowPlaying() }
       #else
-        .sheet(isPresented: $model.expanded) { NowPlaying().frame(minWidth: 720, minHeight: 690) }
+        .overlay {
+          if model.expanded {
+            NowPlaying().background(.black).transition(.move(edge: .bottom))
+            .onExitCommand { model.expanded = false }
+          }
+        }
+        .animation(.spring(duration: 0.36), value: model.expanded)
         .dropDestination(for: URL.self) { urls, _ in
           Task { await store.importFiles(urls) }
           return true
@@ -155,7 +161,10 @@ struct Shell: View {
         if network { model.sync.start() } else { model.sync.stop() }
       }
       .onChange(of: phase) {
-        if phase == .active && network && !model.sync.enabled { model.sync.start() }
+        if phase == .active && network && model.sync.peer.isEmpty {
+          model.sync.stop()
+          model.sync.start()
+        }
         model.player.persist()
       }
   }
@@ -245,6 +254,8 @@ struct Page: View {
     case .activity:
       #if os(macOS)
         ImportView(importer: model.importer)
+      #else
+        EmptyView()
       #endif
     }
   }

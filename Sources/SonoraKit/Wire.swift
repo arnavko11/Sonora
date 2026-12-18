@@ -40,6 +40,7 @@ struct Cipher {
 enum Packet: Codable {
   case hello(String)
   case ready
+  case begin
   case manifest(Manifest)
   case song(Song)
   case offset(Int64)

@@ -20,9 +20,22 @@ import SwiftUI
   private var attempts = 0
   private var endpoint: NWEndpoint?
   private let network = DispatchQueue(label: "sonora.network")
-  init(_ store: Store) { self.store = store }
+  private let remember: (String, String) throws -> Void
+  init(
+    _ store: Store,
+    remember: @escaping (String, String) throws -> Void = { key, name in
+      try Vault.save(key, "pairing")
+      UserDefaults.standard.set(name, forKey: "mac")
+    }
+  ) {
+    self.store = store
+    self.remember = remember
+  }
   func parameters() -> NWParameters {
-    let p = NWParameters.tcp
+    let tcp = NWProtocolTCP.Options()
+    tcp.enableKeepalive = true
+    tcp.keepaliveIdle = 30
+    let p = NWParameters(tls: nil, tcp: tcp)
     p.prohibitedInterfaceTypes = [.cellular]
     if store.library.selection.wifiOnly { p.requiredInterfaceType = .wifi }
     return p
@@ -49,6 +62,7 @@ import SwiftUI
   }
   func start() {
     guard !enabled else { return }
+    attempts = 0
     enabled = true
     status = "Waiting for a device"
     #if os(macOS)
@@ -139,14 +153,20 @@ import SwiftUI
           peer = name
           status = "Connected"
           if store.library.selection.auto { await transmit() }
+          // Keep a receive outstanding even when idle so a closed peer frees the listener.
+          while wire === channel {
+            guard case .ready = try await channel.next(), busy else { throw Problem.invalid }
+            await sendLibrary(channel)
+          }
         } else {
           try await channel.send(.hello("iPhone"))
           guard case .ready = try await channel.next(), let endpoint else { throw Problem.mismatch }
-          try Vault.save(code, "pairing")
+          try remember(secret.base64EncodedString(), Self.name(endpoint))
           peer = Self.name(endpoint)
-          UserDefaults.standard.set(peer, forKey: "mac")
           status = "Ready • Start sync on Mac"
           while wire === channel {
+            guard case .begin = try await channel.next() else { throw Problem.invalid }
+            try await channel.send(.ready)
             guard case .manifest(let manifest) = try await channel.next() else {
               throw Problem.invalid
             }
@@ -174,6 +194,9 @@ import SwiftUI
   func transmit() async {
     guard let channel = wire, !peer.isEmpty, !busy else { return }
     busy = true
+    do { try await channel.send(.begin) } catch { fail(channel, error) }
+  }
+  private func sendLibrary(_ channel: Wire) async {
     let db = store.library
     let manifest = db.selection.manifest(db)
     do {

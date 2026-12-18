@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-${{ github.ref }}
+  group: distribution-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   mac:
@@ -46,5 +46,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/Package"
           cp -R Package.swift Sources Tests "$RUNNER_TEMP/Package/"
           cd "$RUNNER_TEMP/Package"
-          xcodebuild -list
-          xcodebuild -quiet -scheme SonoraKit -destination "platform=iOS Simulator,id=$PHONE" test
+          xcodebuild -list -json > schemes.json
+          cat schemes.json
+          scheme=$(jq -r '[.workspace.schemes[] | select(. == "Sonora-Package" or . == "SonoraKit" or . == "Sonora")][0]' schemes.json)
+          xcodebuild -scheme "$scheme" -destination "platform=iOS Simulator,id=$PHONE" test
