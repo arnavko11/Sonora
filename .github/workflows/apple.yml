@@ -13,5 +13,5 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - run: xcodebuild -version && swift build
+      - uses: actions/checkout@v6
+      - run: xcodebuild -version && swift test
