@@ -10,13 +10,20 @@ enum Vault {
     ]
   }
   static func read(_ name: String) -> String? {
+    try? readChecked(name)
+  }
+  static func readChecked(_ name: String) throws -> String? {
     var request = query(name)
     request[kSecReturnData as String] = true
     var value: CFTypeRef?
-    guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
-      let data = value as? Data
-    else { return nil }
-    return String(data: data, encoding: .utf8)
+    let status = SecItemCopyMatching(request as CFDictionary, &value)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = value as? Data,
+      let text = String(data: data, encoding: .utf8)
+    else {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+    }
+    return text
   }
   static func save(_ value: String, _ name: String) throws {
     var request = query(name)

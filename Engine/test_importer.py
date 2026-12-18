@@ -12,6 +12,18 @@ import importer
 
 
 class ImportTests(unittest.TestCase):
+    def test_failure_codes(self):
+        for status, code in [(401, "credentials"), (403, "access"), (404, "access"), (429, "limited")]:
+            error = Exception("private provider details")
+            error.http_status = status
+            self.assertEqual(importer.failure_code(error), code)
+        error = Exception("private credential")
+        error.error = "invalid_client"
+        self.assertEqual(importer.failure_code(error), "credentials")
+        self.assertEqual(importer.failure_code(ImportError()), "dependencies")
+        self.assertEqual(importer.failure_code(ConnectionError()), "network")
+        self.assertEqual(importer.failure_code(LookupError("Empty collection")), "empty")
+
     def test_url(self):
         for kind in ("track", "album", "playlist"):
             url = "https://open.spotify.com/" + kind + "/" + "a"*22

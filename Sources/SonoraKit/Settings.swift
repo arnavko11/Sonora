@@ -131,8 +131,6 @@ struct SettingsView: View {
   @AppStorage("lyricsURL") var endpoint = ""
   @AppStorage("notifications") var notifications = false
   @State var token = Vault.read("genius") ?? ""
-  @State var client = Vault.read("client") ?? ""
-  @State var secret = Vault.read("secret") ?? ""
   @State var saved = ""
   var body: some View {
     let songs = model.store.songs
@@ -147,8 +145,7 @@ struct SettingsView: View {
       }
       #if os(macOS)
         Section("Importing • Spotify and spotDL") {
-          TextField("Spotify client ID", text: $client)
-          SecureField("Spotify client secret", text: $secret)
+          SpotifySetup()
           Text("spotDL 4.6.0 • Python 3.12 and FFmpeg are provisioned on first import.")
           Toggle("Notify when imports finish", isOn: $notifications).onChange(of: notifications) {
             if notifications {
@@ -167,13 +164,9 @@ struct SettingsView: View {
         Text(
           "Only Spotify imports request lyrics automatically. Timed lines come from the licensed provider. No audio is uploaded for alignment."
         ).font(.caption)
-        Button("Save provider credentials") {
+        Button("Save Genius token") {
           do {
             try Vault.save(token, "genius")
-            #if os(macOS)
-              try Vault.save(client, "client")
-              try Vault.save(secret, "secret")
-            #endif
             saved = "Saved in Keychain"
           } catch { saved = error.localizedDescription }
         }
@@ -205,22 +198,67 @@ struct SettingsView: View {
 }
 
 #if os(macOS)
+  struct SpotifySetup: View {
+    @State private var client = Vault.read("client") ?? ""
+    @State private var secret = Vault.read("secret") ?? ""
+    @State private var message = ""
+    var onSave: () -> Void = {}
+    var body: some View {
+      Text(
+        "Use the client ID and secret from your Spotify developer app. SONORA saves them in your Mac Keychain."
+      ).font(.callout)
+      Link(
+        "Open Spotify Developer Dashboard",
+        destination: URL(string: "https://developer.spotify.com/dashboard")!)
+      TextField("Client ID", text: $client)
+      SecureField("Client secret", text: $secret)
+      Button("Save Spotify credentials") {
+        do {
+          try SpotifyKeys(client, secret).save()
+          message = "Saved in Keychain"
+          onSave()
+        } catch { message = error.localizedDescription }
+      }
+      if !message.isEmpty { Text(message).font(.callout) }
+    }
+  }
+
   struct ImportView: View {
     @Environment(Model.self) var model
     @Bindable var importer: Importer
     @State private var authorized = false
+    @State private var showSetup = false
     var body: some View {
       Form {
         Section("Spotify") {
-          TextField("Paste a Spotify playlist, album or track URL", text: $importer.link)
+          TextField(
+            "Spotify link", text: $importer.link,
+            prompt: Text("Paste a playlist, album or track URL")
+          )
+          .labelsHidden().disabled(importer.running)
+          DisclosureGroup("Spotify credentials", isExpanded: $showSetup) {
+            SpotifySetup {
+              showSetup = false
+              if importer.failure == .credentials || importer.failure == .rejected {
+                importer.failure = nil
+                importer.title = ""
+              }
+            }
+          }.disabled(importer.running)
           Toggle(
             "I have permission to download these recordings from the matched source.",
-            isOn: $authorized)
+            isOn: $authorized
+          ).disabled(importer.running)
           if importer.running {
             Button("Cancel") { importer.cancel() }
           } else {
             Button(importer.issues.isEmpty ? "Import" : "Retry import") {
-              Task { await importer.start(model.store) }
+              Task {
+                await importer.start(model.store)
+                if importer.failure == .credentials || importer.failure == .rejected {
+                  showSetup = true
+                }
+              }
             }.buttonStyle(.borderedProminent).disabled(!authorized || importer.link.isEmpty)
           }
         }
@@ -233,22 +271,28 @@ struct SettingsView: View {
                 ProgressView()
               }.frame(height: 140)
             }
-            Text(importer.current)
-            ProgressView(
-              value: Double(importer.complete + importer.issues.count),
-              total: Double(max(importer.total, 1)))
-            Text(
-              "\(importer.complete) imported • \(importer.total) tracks • \(importer.issues.count) issues"
-            )
-            DisclosureGroup("Completed tracks") {
-              ForEach(importer.completedTitles.indices, id: \.self) {
-                Text(importer.completedTitles[$0])
+            if importer.total == 0 {
+              if importer.running { ProgressView().controlSize(.small) }
+              Text(importer.current).fixedSize(horizontal: false, vertical: true).textSelection(
+                .enabled)
+            } else {
+              Text(importer.current)
+              ProgressView(
+                value: Double(importer.complete + importer.issues.count),
+                total: Double(max(importer.total, 1)))
+              Text(
+                "\(importer.complete) imported • \(importer.total) tracks • \(importer.issues.count) issues"
+              )
+              DisclosureGroup("Completed tracks") {
+                ForEach(importer.completedTitles.indices, id: \.self) {
+                  Text(importer.completedTitles[$0])
+                }
               }
+              ForEach(importer.issues.indices, id: \.self) { Text(importer.issues[$0]) }
             }
-            ForEach(importer.issues.indices, id: \.self) { Text(importer.issues[$0]) }
           }
         }
-      }.formStyle(.grouped)
+      }.formStyle(.grouped).onAppear { showSetup = (try? SpotifyKeys.load()) == nil }
     }
   }
   public struct Preferences: View {

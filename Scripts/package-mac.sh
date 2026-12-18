@@ -24,6 +24,15 @@ codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 "$uv" --version
 test -f "$app/Contents/Resources/importer.py"
+test -f "$app/Contents/Resources/requirements.txt"
+# Exercise the shipped launcher, isolated Python and spotDL without a Spotify request.
+(
+    cd "$scratch"
+    "$uv" run --no-config --no-project --isolated --managed-python --python 3.12 \
+      --with-requirements "$app/Contents/Resources/requirements.txt" \
+      "$app/Contents/Resources/importer.py" --check-runtime \
+      <<<'{"id":"runtime-check","secret":"runtime-check"}' | grep '"kind": "ready"'
+)
 ln -s /Applications "$volume/Applications"
 hdiutil create -ov -volname SONORA -srcfolder "$volume" -format UDZO dist/SONORA.dmg
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then

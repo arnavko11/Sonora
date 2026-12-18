@@ -11,6 +11,24 @@ import unicodedata
 OUTPUT = sys.stdout
 
 
+def failure_code(exc):
+    """Keep provider messages, URLs and credentials out of the wire protocol."""
+    status = getattr(exc, "http_status", None)
+    if status == 401 or getattr(exc, "error", None) == "invalid_client":
+        return "credentials"
+    if status in (403, 404):
+        return "access"
+    if status == 429:
+        return "limited"
+    if isinstance(exc, ImportError):
+        return "dependencies"
+    if isinstance(exc, LookupError) and str(exc) == "Empty collection":
+        return "empty"
+    if type(exc).__name__ in {"ConnectionError", "ReadTimeout", "ConnectTimeout", "SSLError"}:
+        return "network"
+    return "stopped"
+
+
 def emit(kind, **fields):
     print(json.dumps(dict(kind=kind, **fields)), file=OUTPUT, flush=True)
 
@@ -77,6 +95,10 @@ def main():
                         "ffmpeg": get_ffmpeg_exe(), "lyrics_providers": [],
                         "only_verified_results": True, "load_config": False,
                     })
+    if sys.argv[1] == "--check-runtime":
+        emit("ready")
+        return
+    emit("lookup")
     run(sys.argv[1], client)
 
 
@@ -85,5 +107,5 @@ if __name__ == "__main__":
         try:
             main()
         except Exception as error:
-            emit("fatal", reason=type(error).__name__)
+            emit("fatal", reason=failure_code(error))
             sys.exit(1)
