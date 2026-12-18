@@ -15,3 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version && swift test
+      - name: Compile Mac
+        run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAMac -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Compile iPhone
+        if: always()
+        run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAPhone -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build

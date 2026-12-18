@@ -1,0 +1,39 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+000000000000000000000001 = {isa = PBXFileReference; path = "Apps/Shared/App.swift"; lastKnownFileType = sourcecode.swift; sourceTree = "<group>"; };
+000000000000000000000002 = {isa = PBXFileReference; path = "Apps/Shared/Assets.xcassets"; lastKnownFileType = folder.assetcatalog; sourceTree = "<group>"; };
+000000000000000000000003 = {isa = PBXFileReference; path = "Engine/importer.py"; lastKnownFileType = text.script.python; sourceTree = "<group>"; };
+000000000000000000000004 = {isa = PBXFileReference; path = "Engine/requirements.txt"; lastKnownFileType = text; sourceTree = "<group>"; };
+000000000000000000000005 = {isa = XCLocalSwiftPackageReference; relativePath = "."; };
+000000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SONORA.app; sourceTree = BUILT_PRODUCTS_DIR; };
+000000000000000000000007 = {isa = XCSwiftPackageProductDependency; package = 000000000000000000000005; productName = SonoraKit; };
+000000000000000000000008 = {isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; PRODUCT_NAME = SONORA; PRODUCT_BUNDLE_IDENTIFIER = com.arnavko11.sonora.mac; INFOPLIST_FILE = Apps/Mac/Info.plist; GENERATE_INFOPLIST_FILE = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Automatic; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+000000000000000000000009 = {isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; PRODUCT_NAME = SONORA; PRODUCT_BUNDLE_IDENTIFIER = com.arnavko11.sonora.mac; INFOPLIST_FILE = Apps/Mac/Info.plist; GENERATE_INFOPLIST_FILE = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Automatic; SWIFT_OPTIMIZATION_LEVEL = "-O"; }; };
+00000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000008,000000000000000000000009); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+00000000000000000000000B = {isa = PBXBuildFile; fileRef = 000000000000000000000001; };
+00000000000000000000000C = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000000B); runOnlyForDeploymentPostprocessing = 0; };
+00000000000000000000000D = {isa = PBXBuildFile; productRef = 000000000000000000000007; };
+00000000000000000000000E = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000000D); runOnlyForDeploymentPostprocessing = 0; };
+00000000000000000000000F = {isa = PBXBuildFile; fileRef = 000000000000000000000002; };
+000000000000000000000010 = {isa = PBXBuildFile; fileRef = 000000000000000000000003; };
+000000000000000000000011 = {isa = PBXBuildFile; fileRef = 000000000000000000000004; };
+000000000000000000000012 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000000F,000000000000000000000010,000000000000000000000011); runOnlyForDeploymentPostprocessing = 0; };
+000000000000000000000013 = {isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000000A; buildPhases = (00000000000000000000000C,00000000000000000000000E,000000000000000000000012); buildRules = (); dependencies = (); name = SONORAMac; packageProductDependencies = (000000000000000000000007); productName = SONORA; productReference = 000000000000000000000006; productType = "com.apple.product-type.application"; };
+000000000000000000000014 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SONORA.app; sourceTree = BUILT_PRODUCTS_DIR; };
+000000000000000000000015 = {isa = XCSwiftPackageProductDependency; package = 000000000000000000000005; productName = SonoraKit; };
+000000000000000000000016 = {isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; PRODUCT_NAME = SONORA; PRODUCT_BUNDLE_IDENTIFIER = com.arnavko11.sonora.phone; INFOPLIST_FILE = Apps/Phone/Info.plist; GENERATE_INFOPLIST_FILE = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Automatic; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+000000000000000000000017 = {isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; PRODUCT_NAME = SONORA; PRODUCT_BUNDLE_IDENTIFIER = com.arnavko11.sonora.phone; INFOPLIST_FILE = Apps/Phone/Info.plist; GENERATE_INFOPLIST_FILE = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Automatic; SWIFT_OPTIMIZATION_LEVEL = "-O"; }; };
+000000000000000000000018 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000016,000000000000000000000017); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+000000000000000000000019 = {isa = PBXBuildFile; fileRef = 000000000000000000000001; };
+00000000000000000000001A = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000019); runOnlyForDeploymentPostprocessing = 0; };
+00000000000000000000001B = {isa = PBXBuildFile; productRef = 000000000000000000000015; };
+00000000000000000000001C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000001B); runOnlyForDeploymentPostprocessing = 0; };
+00000000000000000000001D = {isa = PBXBuildFile; fileRef = 000000000000000000000002; };
+00000000000000000000001E = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000001D); runOnlyForDeploymentPostprocessing = 0; };
+00000000000000000000001F = {isa = PBXNativeTarget; buildConfigurationList = 000000000000000000000018; buildPhases = (00000000000000000000001A,00000000000000000000001C,00000000000000000000001E); buildRules = (); dependencies = (); name = SONORAPhone; packageProductDependencies = (000000000000000000000015); productName = SONORA; productReference = 000000000000000000000014; productType = "com.apple.product-type.application"; };
+000000000000000000000020 = {isa = PBXGroup; children = (000000000000000000000001,000000000000000000000002,000000000000000000000003,000000000000000000000004,000000000000000000000006,000000000000000000000014); sourceTree = "<group>"; };
+000000000000000000000021 = {isa = XCBuildConfiguration; name = Debug; buildSettings = { SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+000000000000000000000022 = {isa = XCBuildConfiguration; name = Release; buildSettings = { SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; SWIFT_OPTIMIZATION_LEVEL = "-O"; }; };
+000000000000000000000023 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000021,000000000000000000000022); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+000000000000000000000024 = {isa = PBXProject; buildConfigurationList = 000000000000000000000023; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 000000000000000000000020; packageReferences = (000000000000000000000005); projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000013,00000000000000000000001F); };
+}; rootObject = 000000000000000000000024; }
