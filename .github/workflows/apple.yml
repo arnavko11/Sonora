@@ -27,6 +27,19 @@ jobs:
         run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAMac -destination 'generic/platform=macOS' -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO build
       - name: Package and verify
         run: Scripts/package-mac.sh
+      - name: Check public track metadata without downloading audio
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          mount="$RUNNER_TEMP/metadata"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dist/SONORA.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          cd "$RUNNER_TEMP"
+          app="$mount/SONORA.app/Contents"
+          "$app/MacOS/uv" run --no-config --no-project --isolated --managed-python --python 3.12 \
+            --with-requirements "$app/Resources/requirements.txt" "$app/Resources/importer.py" \
+            --metadata-only https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC </dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: SONORA-Mac

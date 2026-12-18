@@ -5,10 +5,6 @@
   import OSLog
 
   enum ImportFailure: String, LocalizedError {
-    case credentials =
-      "Enter your Spotify Developer client ID and client secret below. These are different from your Spotify login."
-    case keychain =
-      "SONORA couldn’t access the Mac Keychain. Unlock it and allow access, then retry."
     case resources =
       "The spotDL worker or dependency list is missing. Reinstall SONORA from the latest Mac package."
     case runtime =
@@ -18,10 +14,10 @@
     case storage = "There isn’t enough free disk space to prepare the importer."
     case dependencies =
       "Python or spotDL could not start. Check your connection and free disk space, then retry."
-    case rejected =
-      "Spotify rejected these credentials. Check both values in the Spotify Developer Dashboard."
     case access =
-      "Spotify denied access to this item. Check that it’s public and available to your Spotify developer app."
+      "Spotify did not make this item available. Check that the link is public and opens while signed out."
+    case metadata =
+      "spotDL couldn’t read the public Spotify metadata. Check the link, network and playlist visibility, then retry."
     case limited = "Spotify has temporarily limited requests. Wait before retrying."
     case empty = "Spotify returned no accessible tracks. Check the link and playlist visibility."
     case stopped = "The spotDL worker stopped before completing the import. Retry to continue."
@@ -29,8 +25,8 @@
 
     static func provider(_ reason: String?) -> Self {
       switch reason {
-      case "credentials": .rejected
       case "access": .access
+      case "metadata": .metadata
       case "limited": .limited
       case "network": .network
       case "empty": .empty
@@ -48,27 +44,6 @@
         return .network
       }
       return .dependencies
-    }
-  }
-
-  struct SpotifyKeys: Encodable {
-    let id: String
-    let secret: String
-    init(_ id: String?, _ secret: String?) throws {
-      self.id = id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      self.secret = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      guard !self.id.isEmpty, !self.secret.isEmpty else { throw ImportFailure.credentials }
-    }
-    static func load() throws -> Self {
-      do { return try Self(Vault.readChecked("client"), Vault.readChecked("secret")) } catch let
-        error as ImportFailure
-      { throw error } catch { throw ImportFailure.keychain }
-    }
-    func save() throws {
-      do {
-        try Vault.save(id, "client")
-        try Vault.save(secret, "secret")
-      } catch { throw ImportFailure.keychain }
     }
   }
 
@@ -96,7 +71,7 @@
       if let worker, getpgid(worker) == worker { kill(-worker, SIGTERM) }
       if let process, process.isRunning { process.terminate() }
     }
-    func start(_ store: Store, keys: () throws -> SpotifyKeys = SpotifyKeys.load) async {
+    func start(_ store: Store) async {
       guard !running else { return }
       let input = link.trimmingCharacters(in: .whitespacesAndNewlines)
       guard
@@ -127,7 +102,6 @@
         try? FileManager.default.removeItem(at: folder)
       }
       do {
-        let login = try keys()
         guard let script = Bundle.main.url(forResource: "importer", withExtension: "py"),
           let deps = Bundle.main.url(forResource: "requirements", withExtension: "txt")
         else { throw ImportFailure.resources }
@@ -154,9 +128,8 @@
         ]
         task.currentDirectoryURL = folder
         let output = Pipe()
-        let credentials = Pipe()
         task.standardOutput = output
-        task.standardInput = credentials
+        task.standardInput = FileHandle.nullDevice
         // Classify startup errors without showing raw provider output or persisting logs.
         let diagnostics = folder.appending(path: "startup.log")
         try Data().write(to: diagnostics)
@@ -164,9 +137,6 @@
         defer { try? log.close() }
         task.standardError = log
         do { try task.run() } catch { throw ImportFailure.runtime }
-        try credentials.fileHandleForWriting.write(
-          contentsOf: JSONEncoder().encode(login))
-        try credentials.fileHandleForWriting.close()
         var list: UUID?
         var finished = false
         for try await line in output.fileHandleForReading.bytes.lines {

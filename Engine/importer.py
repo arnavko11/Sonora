@@ -14,8 +14,8 @@ OUTPUT = sys.stdout
 def failure_code(exc):
     """Keep provider messages, URLs and credentials out of the wire protocol."""
     status = getattr(exc, "http_status", None)
-    if status == 401 or getattr(exc, "error", None) == "invalid_client":
-        return "credentials"
+    if status == 401:
+        return "access"
     if status in (403, 404):
         return "access"
     if status == 429:
@@ -26,6 +26,8 @@ def failure_code(exc):
         return "empty"
     if type(exc).__name__ in {"ConnectionError", "ReadTimeout", "ConnectTimeout", "SSLError"}:
         return "network"
+    if type(exc).__name__ in {"RequestError", "SpotifyError", "QueryError"}:
+        return "metadata"
     return "stopped"
 
 
@@ -88,8 +90,7 @@ def main():
     from imageio_ffmpeg import get_ffmpeg_exe
     if importlib.metadata.version("spotdl") != "4.6.0":
         raise RuntimeError("Unexpected spotDL version")
-    credentials = json.loads(sys.stdin.readline())
-    client = Spotdl(credentials["id"], credentials["secret"], use_official_api=True,
+    client = Spotdl("", "", use_official_api=False, user_auth=False,
                     no_cache=True, downloader_settings={
                         "threads": 1, "output": "{track-id}.{output-ext}", "format": "mp3",
                         "ffmpeg": get_ffmpeg_exe(), "lyrics_providers": [],
@@ -99,6 +100,12 @@ def main():
         emit("ready")
         return
     emit("lookup")
+    if sys.argv[1] == "--metadata-only":
+        songs = client.search([canonical(sys.argv[2])])
+        if not songs:
+            raise LookupError("Empty collection")
+        emit("metadata", total=len(songs))
+        return
     run(sys.argv[1], client)
 
 

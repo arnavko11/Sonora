@@ -13,16 +13,28 @@ import importer
 
 class ImportTests(unittest.TestCase):
     def test_failure_codes(self):
-        for status, code in [(401, "credentials"), (403, "access"), (404, "access"), (429, "limited")]:
+        for status, code in [(401, "access"), (403, "access"), (404, "access"), (429, "limited")]:
             error = Exception("private provider details")
             error.http_status = status
             self.assertEqual(importer.failure_code(error), code)
-        error = Exception("private credential")
-        error.error = "invalid_client"
-        self.assertEqual(importer.failure_code(error), "credentials")
         self.assertEqual(importer.failure_code(ImportError()), "dependencies")
         self.assertEqual(importer.failure_code(ConnectionError()), "network")
         self.assertEqual(importer.failure_code(LookupError("Empty collection")), "empty")
+
+    def test_public_import_does_not_require_credentials(self):
+        link = "https://open.spotify.com/playlist/" + "a" * 22
+        with patch.dict(sys.modules, {"spotdl": unittest.mock.MagicMock(),
+                                      "imageio_ffmpeg": unittest.mock.MagicMock()}), \
+             patch.object(importer.importlib.metadata, "version", return_value="4.6.0"), \
+             patch.object(sys, "argv", ["importer.py", link]), \
+             patch.object(importer.os, "setpgrp"), patch.object(importer, "emit"), \
+             patch.object(importer, "run") as run:
+            importer.main()
+            constructor = sys.modules["spotdl"].Spotdl
+            self.assertEqual(constructor.call_args.args, ("", ""))
+            self.assertFalse(constructor.call_args.kwargs["use_official_api"])
+            self.assertFalse(constructor.call_args.kwargs["user_auth"])
+            run.assert_called_once_with(link, constructor.return_value)
 
     def test_url(self):
         for kind in ("track", "album", "playlist"):

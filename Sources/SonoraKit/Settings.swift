@@ -145,7 +145,7 @@ struct SettingsView: View {
       }
       #if os(macOS)
         Section("Importing • Spotify and spotDL") {
-          SpotifySetup()
+          Text("Public Spotify links use spotDL’s built-in metadata lookup.")
           Text("spotDL 4.6.0 • Python 3.12 and FFmpeg are provisioned on first import.")
           Toggle("Notify when imports finish", isOn: $notifications).onChange(of: notifications) {
             if notifications {
@@ -198,36 +198,11 @@ struct SettingsView: View {
 }
 
 #if os(macOS)
-  struct SpotifySetup: View {
-    @State private var client = Vault.read("client") ?? ""
-    @State private var secret = Vault.read("secret") ?? ""
-    @State private var message = ""
-    var onSave: () -> Void = {}
-    var body: some View {
-      Text(
-        "Use the client ID and secret from your Spotify developer app. SONORA saves them in your Mac Keychain."
-      ).font(.callout)
-      Link(
-        "Open Spotify Developer Dashboard",
-        destination: URL(string: "https://developer.spotify.com/dashboard")!)
-      TextField("Client ID", text: $client)
-      SecureField("Client secret", text: $secret)
-      Button("Save Spotify credentials") {
-        do {
-          try SpotifyKeys(client, secret).save()
-          message = "Saved in Keychain"
-          onSave()
-        } catch { message = error.localizedDescription }
-      }
-      if !message.isEmpty { Text(message).font(.callout) }
-    }
-  }
 
   struct ImportView: View {
     @Environment(Model.self) var model
     @Bindable var importer: Importer
     @State private var authorized = false
-    @State private var showSetup = false
     var body: some View {
       Form {
         Section("Spotify") {
@@ -236,15 +211,9 @@ struct SettingsView: View {
             prompt: Text("Paste a playlist, album or track URL")
           )
           .labelsHidden().disabled(importer.running)
-          DisclosureGroup("Spotify credentials", isExpanded: $showSetup) {
-            SpotifySetup {
-              showSetup = false
-              if importer.failure == .credentials || importer.failure == .rejected {
-                importer.failure = nil
-                importer.title = ""
-              }
-            }
-          }.disabled(importer.running)
+          Text("Use a public Spotify link. No Spotify login or developer keys are required.").font(
+            .caption
+          ).foregroundStyle(.secondary)
           Toggle(
             "I have permission to download these recordings from the matched source.",
             isOn: $authorized
@@ -255,9 +224,6 @@ struct SettingsView: View {
             Button(importer.issues.isEmpty ? "Import" : "Retry import") {
               Task {
                 await importer.start(model.store)
-                if importer.failure == .credentials || importer.failure == .rejected {
-                  showSetup = true
-                }
               }
             }.buttonStyle(.borderedProminent).disabled(!authorized || importer.link.isEmpty)
           }
@@ -292,7 +258,7 @@ struct SettingsView: View {
             }
           }
         }
-      }.formStyle(.grouped).onAppear { showSetup = (try? SpotifyKeys.load()) == nil }
+      }.formStyle(.grouped)
     }
   }
   public struct Preferences: View {
