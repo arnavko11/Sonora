@@ -100,7 +100,7 @@ extension SyncTests {
     listener.start(queue: DispatchQueue(label: "test.server"))
     for _ in 0..<100 where listener.port == nil { try await Task.sleep(for: .milliseconds(50)) }
     let port = try XCTUnwrap(listener.port)
-    phone.join(.hostPort(host: "127.0.0.1", port: port))
+    phone.join(.hostPort(host: "localhost", port: port), using: .tcp)
     for _ in 0..<200 where source.library.lastSync == nil {
       try await Task.sleep(for: .milliseconds(50))
     }

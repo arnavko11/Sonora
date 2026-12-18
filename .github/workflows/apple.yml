@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-build-${{ github.ref }}
+  group: apple-artifacts-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   tests:
@@ -40,6 +40,12 @@ jobs:
       - run: Scripts/select-xcode.sh
       - name: Build for physical iPhones without signing
         run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAPhone -configuration Release -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+  simulator:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - run: Scripts/select-xcode.sh
       - name: Compile and launch in Simulator
         run: Scripts/simulator.sh
       - uses: actions/upload-artifact@v4

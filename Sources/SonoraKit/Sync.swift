@@ -117,9 +117,9 @@ import SwiftUI
     if case .service(let name, _, _, _) = endpoint { return name }
     return endpoint.debugDescription
   }
-  func join(_ endpoint: NWEndpoint) {
+  func join(_ endpoint: NWEndpoint, using transport: NWParameters? = nil) {
     self.endpoint = endpoint
-    connect(NWConnection(to: endpoint, using: parameters()), server: false)
+    connect(NWConnection(to: endpoint, using: transport ?? parameters()), server: false)
   }
   func connect(_ connection: NWConnection, server: Bool) {
     guard enabled, wire == nil, let secret = Data(base64Encoded: code), secret.count == 32 else {
