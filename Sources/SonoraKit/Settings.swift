@@ -171,8 +171,13 @@ struct SettingsView: View {
         Picker("Appearance", selection: $theme) {
           ForEach(["Dark", "Light", "System"], id: \.self) { Text($0) }
         }
-        Slider(value: $player.volume) { Text("Playback volume") }
+
         NavigationLink("Wi-Fi Devices & Sync") { Devices() }
+      }
+      Section("Playback") {
+        Slider(value: $player.volume) { Text("Playback volume") }
+        Toggle("AutoMix", isOn: $player.autoMix)
+        Text("Match beats and blend tracks on this device. Songs that don’t match crossfade instead.").font(.caption).foregroundStyle(.secondary)
       }
       #if os(macOS)
         Section("Importing • Spotify and spotDL") {

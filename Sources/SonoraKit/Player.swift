@@ -5,7 +5,16 @@ import SwiftUI
 
 @MainActor @Observable final class Player {
   let store: Store
-  private let engine = AVPlayer()
+  @ObservationIgnored private var engine = AVPlayer()
+  @ObservationIgnored private(set) var mix: AutoMix?
+  @ObservationIgnored private var recovery: (start: Double, rate: Double)?
+  var autoMix = false {
+    didSet {
+      defaults.set(autoMix, forKey: "autoMix")
+      resetMix()
+      prepareNext()
+    }
+  }
   private var observer: Any?
   private var end: NSObjectProtocol?
   private var failure: NSObjectProtocol?
@@ -14,9 +23,19 @@ import SwiftUI
   private var commands: [(MPRemoteCommand, Any)] = []
   @ObservationIgnored private var pendingPlays: [String: (date: Date, count: Int)] = [:]
   @ObservationIgnored private var historySave: Task<Void, Never>?
-  var queue = Queue()
+  var queue = Queue() {
+    didSet {
+      guard autoMix, oldValue.current == queue.current, oldValue.index == queue.index,
+            nextSong?.id != mix?.id else { return }
+      prepareNext()
+    }
+  }
   var playing = false
-  var volume = 1.0 { didSet { engine.volume = Float(volume) } }
+  var volume = 1.0 {
+    didSet {
+      if let mix { mix.setVolume(volume) } else { engine.volume = Float(volume) }
+    }
+  }
   var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
   // Time advances four times per second. Only progress views need those updates.
   private(set) var position: Double = 0
@@ -24,22 +43,14 @@ import SwiftUI
   init(_ store: Store, defaults: UserDefaults = .standard) {
     self.store = store
     self.defaults = defaults
+    autoMix = defaults.bool(forKey: "autoMix")
     if let data = defaults.data(forKey: "queue"),
       let saved = try? JSONDecoder().decode(Queue.self, from: data)
     {
       queue = saved
       position = saved.position
     }
-    observer = engine.addPeriodicTimeObserver(
-      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-    ) { [weak self] time in
-      MainActor.assumeIsolated {
-        guard let self, time.seconds.isFinite, self.engine.currentItem != nil else { return }
-        let save = Int(self.position) != Int(time.seconds)
-        self.position = max(0, time.seconds)
-        if save { self.persist() }
-      }
-    }
+    observeTime()
     #if os(iOS)
       try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
       let notifications = NotificationCenter.default
@@ -95,6 +106,77 @@ import SwiftUI
         }
       ))
   }
+  private func observeTime() {
+    observer = engine.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+    ) { [weak self, weak engine] time in
+      MainActor.assumeIsolated {
+        guard let self, let engine, engine === self.engine, time.seconds.isFinite, self.engine.currentItem != nil else { return }
+        let save = Int(self.position) != Int(time.seconds)
+        self.position = max(0, time.seconds)
+        if self.playing {
+          self.restoreTempo(at: time.seconds)
+          self.mix?.tick(time.seconds)
+        }
+        if save { self.persist() }
+      }
+    }
+  }
+
+  private var nextSong: Song? {
+    var next = queue
+    guard next.mode != .one, next.step(1, ended: true), next.index != queue.index,
+          let id = next.current else { return nil }
+    return store.library.songs[id]
+  }
+
+  private func prepareNext() {
+    mix?.cancel()
+    mix = nil
+    guard autoMix, engine.currentItem != nil, let song, let next = nextSong else { return }
+    mix = AutoMix(outgoing: engine, from: store.file(song), to: store.file(next),
+                  song: song, next: next, volume: volume) { [weak self] in self?.handoff() }
+  }
+
+  private func resetMix() {
+    mix?.cancel()
+    mix = nil
+    if recovery != nil && playing { engine.rate = 1 }
+    recovery = nil
+  }
+
+  private func handoff() {
+    guard let mix, let plan = mix.plan, nextSong?.id == mix.id,
+          let item = mix.incoming.currentItem, item.status == .readyToPlay else {
+      step(1, ended: true)
+      return
+    }
+    mix.promote()
+    if let observer { engine.removeTimeObserver(observer) }
+    engine = mix.incoming
+    self.mix = nil
+    observeTime()
+    watch(item)
+    _ = queue.step(1, ended: true)
+    let elapsed = item.currentTime().seconds
+    position = elapsed.isFinite ? elapsed : plan.cue + plan.duration * plan.rate
+    recovery = plan.rate == 1 ? nil : (position, plan.rate)
+    recordPlay(mix.id)
+    announce()
+    prepareNext()
+  }
+
+  private func restoreTempo(at time: Double) {
+    guard let recovery else { return }
+    let t = min(1, max(0, (time - recovery.start) / 6))
+    let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
+    engine.rate = Float(rate)
+    if t >= 1 {
+      self.recovery = nil
+      announce()
+    }
+  }
+
   func bind(_ command: MPRemoteCommand, _ perform: @escaping @MainActor (Player) -> Void) {
     commands.append(
       (
@@ -121,8 +203,7 @@ import SwiftUI
     load()
   }
   private func load() {
-    if let end { NotificationCenter.default.removeObserver(end) }
-    if let failure { NotificationCenter.default.removeObserver(failure) }
+    resetMix()
     guard let song else {
       engine.replaceCurrentItem(with: nil)
       pause()
@@ -130,12 +211,21 @@ import SwiftUI
     }
     let item = AVPlayerItem(url: store.file(song))
     engine.replaceCurrentItem(with: item)
+    watch(item)
+    if position > 0 { seek(position) } else { prepareNext() }
+    resume()
+    recordPlay(song.id)
+  }
+
+  private func watch(_ item: AVPlayerItem) {
+    if let end { NotificationCenter.default.removeObserver(end) }
+    if let failure { NotificationCenter.default.removeObserver(failure) }
     end = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
     ) { [weak self, weak item] _ in
       Task { @MainActor in
         guard let self, let item, self.engine.currentItem === item else { return }
-        self.step(1, ended: true)
+        if self.mix?.active == true { self.handoff() } else { self.step(1, ended: true) }
       }
     }
     failure = NotificationCenter.default.addObserver(
@@ -147,9 +237,6 @@ import SwiftUI
         self.store.error = Problem.invalid.localizedDescription
       }
     }
-    if position > 0 { seek(position) }
-    resume()
-    recordPlay(song.id)
   }
 
   // Start audio immediately and save a burst of skips in a single library transaction.
@@ -189,6 +276,7 @@ import SwiftUI
     queue.ids.removeAll { store.library.songs[$0] == nil }
     queue.index = min(before, max(0, queue.ids.count - 1))
     if queue.current != id {
+      resetMix()
       engine.replaceCurrentItem(with: nil)
       position = 0
       pause()
@@ -207,17 +295,22 @@ import SwiftUI
     #endif
     engine.play()
     playing = true
+    restoreTempo(at: position)
+    mix?.resume()
     announce()
   }
   func pause() {
+    mix?.pause()
     engine.pause()
     playing = false
     announce()
     saveHistory()
   }
   func seek(_ seconds: Double) {
+    resetMix()
     position = min(max(0, seconds), song?.duration ?? 0)
     engine.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+    prepareNext()
     announce()
   }
   func announce() {
@@ -231,7 +324,7 @@ import SwiftUI
       MPMediaItemPropertyTitle: song.title, MPMediaItemPropertyArtist: song.artist,
       MPMediaItemPropertyAlbumTitle: song.album, MPMediaItemPropertyPlaybackDuration: song.duration,
       MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-      MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+      MPNowPlayingInfoPropertyPlaybackRate: playing ? Double(engine.rate) : 0.0,
     ]
     if let data = song.artwork, let image = PlatformImage(data: data) {
       info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }

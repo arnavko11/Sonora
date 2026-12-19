@@ -1,0 +1,26 @@
+AutoMix Engine (https://github.com/naoyeye/automix-engine)
+fd0dc3c04714576e4da102a4ce30ec74964b3b8f, README.md, License: MIT
+Copyright (c) naoyeye and AutoMix Engine contributors
+
+Ported modules: src/mixer/crossfader (C++17 clamp), src/analyzer/{bpm_detector,
+energy_analyzer,key_detector} and src/matcher/transition_points (adapted to
+bounded mono windows, normalized onset correlation and sparse pitch bins).
+No upstream decoder, audio device, database or external DSP libraries linked.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
