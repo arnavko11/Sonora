@@ -19,8 +19,10 @@ import SonoraCore
   private var volume: Double
   private let finish: () -> Void
 
-  init(outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double,
-       finish: @escaping () -> Void) {
+  init(
+    outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double, position: Double,
+    finish: @escaping () -> Void
+  ) {
     self.outgoing = outgoing
     self.volume = volume
     self.finish = finish
@@ -30,12 +32,16 @@ import SonoraCore
     incoming = AVPlayer(playerItem: item)
     incoming.volume = 0
     incoming.automaticallyWaitsToMinimizeStalling = false
-    let length = song.duration, nextLength = next.duration
+    let length = song.duration
+    let nextLength = next.duration
     preparation = Task(priority: .utility) { [weak self, weak outgoing] in
       let a = try? await MixAnalyzer.shared.analyze(from, intro: false)
       let b = try? await MixAnalyzer.shared.analyze(to, intro: true)
       guard !Task.isCancelled, let current = outgoing?.currentItem else { return }
-      var plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength)
+      // currentTime may still reflect the pre-seek position.
+      let earliest = max(position, current.currentTime().seconds) + 0.35
+      let plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength,
+                              earliest: earliest)
       if plan.matched {
         let outTap = await Self.attach(to: current)
         let inTap = await Self.attach(to: item)
@@ -43,16 +49,10 @@ import SonoraCore
         self?.outTap = outTap
         self?.inTap = inTap
       }
-      // A seek may land inside a planned overlap. Keep complete bars and
-      // the same exit beat while leaving a little time to preroll.
-      let earliest = current.currentTime().seconds + 0.35
-      if plan.start < earliest {
-        plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength,
-                            earliest: earliest)
-      }
       let cue = CMTime(seconds: plan.cue, preferredTimescale: 48000)
       guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
-            !Task.isCancelled, let player = self?.incoming else { return }
+        !Task.isCancelled, let player = self?.incoming
+      else { return }
       if player.status == .readyToPlay {
         _ = await player.preroll(atRate: Float(plan.rate))
       }
@@ -63,7 +63,8 @@ import SonoraCore
   private static func attach(to item: AVPlayerItem) async -> MTAudioProcessingTap? {
     if let tap = item.audioMix?.inputParameters.first?.audioTapProcessor { return tap }
     guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
-          !Task.isCancelled, let tap = am_create_tap() else { return nil }
+      !Task.isCancelled, let tap = am_create_tap()
+    else { return nil }
     let params = AVMutableAudioMixInputParameters(track: track)
     params.audioTapProcessor = tap
     let mix = AVMutableAudioMix()
@@ -90,7 +91,8 @@ import SonoraCore
 
   func tick(_ time: Double) {
     guard !active, let plan, plan.start - time <= 0.6,
-          incoming.currentItem?.status == .readyToPlay, outgoing.rate > 0 else { return }
+      incoming.currentItem?.status == .readyToPlay, outgoing.rate > 0
+    else { return }
     let now = outgoing.currentTime().seconds
     guard now.isFinite, now < plan.start + plan.duration else { return }
     let lead = max(0.04, plan.start - now)
@@ -99,8 +101,9 @@ import SonoraCore
     let cue = plan.cue + max(0, now + lead - plan.start) * plan.rate
     active = true
     setVolume(volume)
-    incoming.setRate(Float(plan.rate), time: CMTime(seconds: cue, preferredTimescale: 48000),
-                     atHostTime: when)
+    incoming.setRate(
+      Float(plan.rate), time: CMTime(seconds: cue, preferredTimescale: 48000),
+      atHostTime: when)
     runFade()
   }
 

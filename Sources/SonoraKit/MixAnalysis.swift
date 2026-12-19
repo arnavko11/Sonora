@@ -30,14 +30,18 @@ actor MixAnalyzer {
     try Task.checkCancellation()
     let cache = directory.appending(path: url.lastPathComponent + (intro ? ".in" : ".out"))
     if let data = try? Data(contentsOf: cache),
-       let saved = try? JSONDecoder().decode(MixWindow.self, from: data) { return saved }
+      let saved = try? JSONDecoder().decode(MixWindow.self, from: data)
+    {
+      return saved
+    }
 
     let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
     let format = file.processingFormat
     let rate = format.sampleRate
     guard rate >= 4000, rate <= 384000, file.length > 0,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192),
-          let channels = buffer.floatChannelData else { throw Problem.invalid }
+      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192),
+      let channels = buffer.floatChannelData
+    else { throw Problem.invalid }
     let frames = min(file.length, AVAudioFramePosition(rate * 24))
     let start = intro ? 0 : file.length - frames
     file.framePosition = start
@@ -77,18 +81,25 @@ struct MixPlan: Sendable {
   let start, cue, duration, rate: Double
   let matched: Bool
 
-  static func make(out: MixWindow?, into: MixWindow?, length: Double, nextLength: Double, earliest: Double = 0) -> Self {
+  static func make(
+    out: MixWindow?, into: MixWindow?, length: Double, nextLength: Double, earliest: Double = 0
+  ) -> Self {
     let limit = min(length, nextLength) / 3
     let fade = min(3, limit, max(0.05, length - earliest))
     let fallback = Self(start: length - fade, cue: 0, duration: fade, rate: 1, matched: false)
     guard let a = out, let b = into, a.bpm > 0, b.bpm > 0,
-          a.confidence >= 0.3, b.confidence >= 0.3, a.key > 0, b.key > 0,
-          a.rms > 0, b.rms > 0 else { return fallback }
+      a.confidence >= 0.3, b.confidence >= 0.3, a.key > 0, b.key > 0,
+      a.rms > 0, b.rms > 0
+    else { return fallback }
     let distance = abs((a.key - 1) % 12 - (b.key - 1) % 12)
     let sameMode = (a.key > 12) == (b.key > 12)
-    let rate = a.bpm / b.bpm
+    // Detectors can count the same pulse in half-time or double-time.
+    var rate = a.bpm / b.bpm
+    if rate > 1.8 { rate /= 2 }
+    if rate < 0.55 { rate *= 2 }
     guard distance == 0 || (sameMode && (distance == 1 || distance == 11)),
-          abs(rate - 1) <= 0.065 else { return fallback }
+      abs(rate - 1) <= 0.065
+    else { return fallback }
 
     let balanced = abs(log2(a.rms / b.rms)) < 0.75
     let beats = balanced && distance == 0 ? 16 : 8
@@ -96,8 +107,9 @@ struct MixPlan: Sendable {
     let bars = min(Double(beats / 4), floor(min(10, limit, a.cue - earliest) / (4 * beat)))
     let duration = bars * 4 * beat
     guard duration >= 1, a.cue <= length + 0.05, a.cue >= length - 2.2,
-          b.cue >= 0, b.cue <= 2, b.cue + duration * rate < nextLength / 2,
-          a.cue - duration > 0 else { return fallback }
+      b.cue >= 0, b.cue <= 2, b.cue + duration * rate < nextLength / 2,
+      a.cue - duration > 0
+    else { return fallback }
     return Self(start: a.cue - duration, cue: b.cue, duration: duration, rate: rate, matched: true)
   }
 }

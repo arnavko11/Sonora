@@ -15,9 +15,19 @@ final class AutoMixTests: XCTestCase {
       let window = am_analyze(samples, Int32(samples.count), 12000, 1)
       XCTAssertEqual(window.bpm, bpm, accuracy: 0.2)
       XCTAssertEqual(window.phase, 0.2, accuracy: 0.02)
-      XCTAssertEqual(window.camelot, 20) // C major (8B)
+      XCTAssertEqual(window.camelot, 20)  // C major (8B)
       XCTAssertGreaterThan(window.rms, 0.05)
     }
+  }
+
+  func testUnpitchedNoiseDoesNotSupplyABeatGrid() {
+    var state: UInt32 = 42
+    let samples = (0..<144000).map { _ -> Float in
+      state = state &* 1_664_525 &+ 1_013_904_223
+      return Float(state) / Float(UInt32.max) - 0.5
+    }
+    let window = am_analyze(samples, Int32(samples.count), 12000, 0)
+    XCTAssertLessThan(window.confidence, 0.3)
   }
 
   func testSilenceAndCrossfader() {
@@ -25,7 +35,8 @@ final class AutoMixTests: XCTestCase {
     XCTAssertEqual(am_analyze(silence, 60000, 12000, 0).bpm, 0)
     for i in 0...100 {
       let t = Float(i) / 100
-      let a = am_gain(t, 0, 1), b = am_gain(t, 1, 1)
+      let a = am_gain(t, 0, 1)
+      let b = am_gain(t, 1, 1)
       XCTAssertEqual(a.gain * a.gain + b.gain * b.gain, 1, accuracy: 0.0001)
       XCTAssertLessThan(min(a.low, b.low), 0.2)
     }

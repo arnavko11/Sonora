@@ -7,7 +7,8 @@ import SwiftUI
   let store: Store
   @ObservationIgnored private var engine = AVPlayer()
   @ObservationIgnored private(set) var mix: AutoMix?
-  @ObservationIgnored private var recovery: (start: Double, rate: Double)?
+  @ObservationIgnored private var recovery: (rate: Double, step: Int)?
+  @ObservationIgnored private var ramp: Task<Void, Never>?
   var autoMix = false {
     didSet {
       defaults.set(autoMix, forKey: "autoMix")
@@ -115,7 +116,6 @@ import SwiftUI
         let save = Int(self.position) != Int(time.seconds)
         self.position = max(0, time.seconds)
         if self.playing {
-          self.restoreTempo(at: time.seconds)
           self.mix?.tick(time.seconds)
         }
         if save { self.persist() }
@@ -135,12 +135,13 @@ import SwiftUI
     mix = nil
     guard autoMix, engine.currentItem != nil, let song, let next = nextSong else { return }
     mix = AutoMix(outgoing: engine, from: store.file(song), to: store.file(next),
-                  song: song, next: next, volume: volume) { [weak self] in self?.handoff() }
+                  song: song, next: next, volume: volume, position: position) { [weak self] in self?.handoff() }
   }
 
   private func resetMix() {
     mix?.cancel()
     mix = nil
+    ramp?.cancel()
     if recovery != nil && playing { engine.rate = 1 }
     recovery = nil
   }
@@ -160,20 +161,28 @@ import SwiftUI
     _ = queue.step(1, ended: true)
     let elapsed = item.currentTime().seconds
     position = elapsed.isFinite ? elapsed : plan.cue + plan.duration * plan.rate
-    recovery = plan.rate == 1 ? nil : (position, plan.rate)
+    recovery = plan.rate == 1 ? nil : (plan.rate, 0)
+    restoreTempo()
     recordPlay(mix.id)
     announce()
     prepareNext()
   }
 
-  private func restoreTempo(at time: Double) {
-    guard let recovery else { return }
-    let t = min(1, max(0, (time - recovery.start) / 6))
-    let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
-    engine.rate = Float(rate)
-    if t >= 1 {
-      self.recovery = nil
-      announce()
+  // Rate changes themselves trigger AVPlayer time observations. Drive the
+  // ramp independently so a rate update cannot recursively trigger another.
+  private func restoreTempo() {
+    ramp?.cancel()
+    guard let recovery, playing else { return }
+    ramp = Task { [weak self] in
+      for step in (recovery.step + 1)...24 {
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard let self, !Task.isCancelled, self.playing else { return }
+        let t = Double(step) / 24
+        let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
+        self.engine.rate = Float(rate)
+        self.recovery = step == 24 ? nil : (recovery.rate, step)
+      }
+      self?.announce()
     }
   }
 
@@ -293,13 +302,19 @@ import SwiftUI
     #if os(iOS)
       if !playing { try? AVAudioSession.sharedInstance().setActive(true) }
     #endif
-    engine.play()
+    if let recovery {
+      let t = Double(recovery.step) / 24
+      engine.playImmediately(atRate: Float(recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)))
+    } else {
+      engine.play()
+    }
     playing = true
-    restoreTempo(at: position)
+    restoreTempo()
     mix?.resume()
     announce()
   }
   func pause() {
+    ramp?.cancel()
     mix?.pause()
     engine.pause()
     playing = false

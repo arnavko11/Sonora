@@ -1,6 +1,7 @@
 import AVFoundation
 import SonoraCore
 import XCTest
+
 @testable import SonoraKit
 
 final class MixPlaybackTests: XCTestCase {
@@ -70,10 +71,12 @@ final class MixPlaybackTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(100))
       if player.queue.index == 1 { break }
       if mix.active, mix.incoming.volume > 0.15, mix.incoming.volume < 0.95,
-         mix.incoming.currentTime().seconds > 0.5 {
+        mix.incoming.currentTime().seconds > 0.5
+      {
         overlap = true
         XCTAssertEqual(mix.incoming.rate, Float(120.0 / 124), accuracy: 0.002)
-        XCTAssertNotNil(mix.incoming.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor)
+        XCTAssertNotNil(
+          mix.incoming.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor)
         player.pause()
         XCTAssertEqual(mix.incoming.rate, 0)
         player.resume()
@@ -81,7 +84,8 @@ final class MixPlaybackTests: XCTestCase {
       }
     }
     XCTAssertTrue(overlap)
-    XCTAssertEqual(mix.plan?.matched, true, "Unexpected transition: \(String(describing: mix.plan))")
+    XCTAssertEqual(
+      mix.plan?.matched, true, "Unexpected transition: \(String(describing: mix.plan))")
     for _ in 0..<100 where player.queue.index == 0 {
       try await Task.sleep(for: .milliseconds(100))
     }
@@ -89,9 +93,14 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertTrue(mix.renderedEQ)
     XCTAssertGreaterThan(player.position, 1.5)
     XCTAssertEqual(player.queue.ids, songs.map(\.id))
+    let start = player.position
+    var intermediate = false
     for _ in 0..<90 where mix.incoming.rate < 0.99999 {
+      if (0.973...0.995).contains(mix.incoming.rate) { intermediate = true }
       try await Task.sleep(for: .milliseconds(100))
     }
+    XCTAssertTrue(intermediate)
+    XCTAssertGreaterThan(player.position, start + 4)
     XCTAssertEqual(mix.incoming.rate, 1, accuracy: 0.0001)
     player.step(-1)
     XCTAssertEqual(player.queue.index, 0)
