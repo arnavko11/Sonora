@@ -157,9 +157,6 @@ struct Home: View {
   }
 }
 struct Collections: View {
-  #if os(iOS)
-    @Namespace private var albumZoom
-  #endif
   @Environment(Model.self) var model
   let route: Route
   var body: some View {
@@ -174,7 +171,6 @@ struct Collections: View {
             #if os(iOS)
               if route == .albums {
                 PhoneAlbum(key: name)
-                  .navigationTransition(.zoom(sourceID: name, in: albumZoom))
               } else {
                 Songs(items: items).navigationTitle(name)
               }
@@ -184,9 +180,6 @@ struct Collections: View {
           } label: {
             VStack(alignment: .leading) {
               Cover(song: items.first, radius: route == .artists ? 500 : 14)
-                #if os(iOS)
-                  .matchedTransitionSource(id: name, in: albumZoom)
-                #endif
               Text(name).font(.headline).lineLimit(2)
               Text("\(items.count) songs").foregroundStyle(.secondary)
             }
@@ -375,12 +368,16 @@ struct EditSong: View {
       TextField("Title", text: $song.title)
       TextField("Artist", text: $song.artist)
       TextField("Album", text: $song.album)
+      TextField("Album artist", text: Binding(
+        get: { song.albumArtist ?? "" },
+        set: { song.albumArtist = $0.isEmpty ? nil : $0 }))
       TextField("Genre", text: $song.genre)
       Button("Save") {
         model.store.update { db in
           db.songs[song.id]?.title = song.title
           db.songs[song.id]?.artist = song.artist
           db.songs[song.id]?.album = song.album
+          db.songs[song.id]?.albumArtist = song.albumArtist
           db.songs[song.id]?.genre = song.genre
         }
         dismiss()

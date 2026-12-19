@@ -42,6 +42,10 @@ enum Media {
     guard song.valid else { throw Problem.invalid }
     let metadata = try await asset.load(.metadata)
     for item in metadata {
+      if item.identifier == .iTunesMetadataAlbumArtist || item.identifier == .id3MetadataBand {
+        song.albumArtist = try? await item.load(.stringValue)
+        continue
+      }
       switch item.commonKey {
       case .commonKeyTitle: song.title = (try? await item.load(.stringValue)) ?? song.title
       case .commonKeyArtist: song.artist = (try? await item.load(.stringValue)) ?? song.artist
@@ -108,6 +112,7 @@ enum Media {
       guard song.valid, song.id == key else { throw Problem.invalid }
       library.songs[key] = song
     }
+    library.migrateAlbumSelections()
   }
   func file(_ song: Song) -> URL { root.appending(path: song.id + "." + song.ext) }
   func partial(_ song: Song) -> URL { root.appending(path: song.id + ".partial") }

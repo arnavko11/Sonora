@@ -138,6 +138,12 @@ struct PhonePlayer: View {
     }
     .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.white)
     .tint(.white)
+    .onChange(of: model.expanded) {
+      if !model.expanded {
+        panel = 0
+        scrub = nil
+      }
+    }
     .scaleEffect(reduceMotion ? 1 : 1 - min(0.15, pull / 1500))
     .offset(y: reduceMotion ? 0 : pull)
   }

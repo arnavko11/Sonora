@@ -3,6 +3,40 @@ import XCTest
 @testable import SonoraCore
 
 final class CoreTests: XCTestCase {
+  func testFeaturedCreditsStayOnAlbum() throws {
+    var song = Song(id: "a", ext: "mp3", bytes: 1, title: "Song")
+    song.album = "First"
+    song.artist = "Nova"
+    let key = song.albumKey
+    for credit in ["Nova feat. Guest", "Nova (Ft. Guest)", "Nova featuring Guest",
+                   "Nova, Guest", "Nova & Guest", "Nova; Guest", "Nova (with Guest)"] {
+      song.artist = credit
+      XCTAssertEqual(song.albumKey, key)
+      XCTAssertEqual(song.artist, credit)
+    }
+    song.artist = "Other"
+    XCTAssertNotEqual(song.albumKey, key)
+    song.albumArtist = "Nova"
+    let copy = try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(song))
+    XCTAssertEqual(copy.albumKey, key)
+    XCTAssertEqual(copy.artist, "Other")
+  }
+
+  func testSavedFeaturedAlbumSelectionIncludesWholeRelease() {
+    var db = Library()
+    var song = Song(id: "a", ext: "mp3", bytes: 1, title: "Solo")
+    song.album = "First"
+    song.artist = "Nova"
+    db.insert(song)
+    song.id = "b"
+    song.artist = "Nova feat. Guest"
+    db.insert(song)
+    db.selection.albums = ["First · Nova feat. Guest"]
+    db.migrateAlbumSelections()
+    XCTAssertEqual(db.selection.albums, ["First · Nova"])
+    XCTAssertEqual(db.selection.manifest(db).ids, ["a", "b"])
+  }
+
   func testSelectionAndSafePrune() {
     var db = Library()
     var a = Song(id: "a", ext: "wav", bytes: 1, title: "Intro")

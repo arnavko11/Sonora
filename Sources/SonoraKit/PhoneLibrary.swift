@@ -4,7 +4,6 @@ import SonoraCore
 
 struct PhoneLibrary: View {
   @Environment(Model.self) private var model
-  @Namespace private var albums
   @State private var compact = false
   private var recent: [Song] {
     var seen = Set<String>()
@@ -39,14 +38,12 @@ struct PhoneLibrary: View {
             ForEach(releases, id: \.albumKey) { song in
               NavigationLink {
                 PhoneAlbum(key: song.albumKey)
-                  .navigationTransition(.zoom(sourceID: song.albumKey, in: albums))
               } label: {
                 VStack(alignment: .leading, spacing: 3) {
                   Cover(song: song, radius: 9)
-                    .matchedTransitionSource(id: song.albumKey, in: albums)
                     .padding(.bottom, 4)
                   Text(song.album).fontWeight(.medium)
-                  Text(song.artist).foregroundStyle(.secondary)
+                  Text(song.albumCredit).foregroundStyle(.secondary)
                 }.font(.footnote).lineLimit(1)
               }
             }
@@ -105,7 +102,7 @@ struct PhoneAlbum: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 7)
             .padding(.vertical, 16)
           Text(song.album).font(.title2.bold()).multilineTextAlignment(.center)
-          Text(song.artist).font(.title3)
+          Text(song.albumCredit).font(.title3)
           Text(song.genre).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
           HStack(spacing: 14) {
             Button {

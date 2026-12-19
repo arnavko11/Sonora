@@ -24,6 +24,18 @@ final class SyncTests: XCTestCase {
     XCTAssertEqual(try mac.open(phone.seal(clear)), clear)
   }
 
+  @MainActor func testLaunchDefersPairingLookup() throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try Store(directory: directory, memory: true)
+    var reads: [Bool] = []
+    let sync = Sync(store, restoreTrust: { reads.append($0); return nil })
+    XCTAssertTrue(reads.isEmpty)
+    sync.start()
+    sync.stop()
+    XCTAssertEqual(reads, [false])
+  }
+
   @MainActor func testDiscoveryIdentity() async {
     let endpoint = NWEndpoint.service(
       name: "Studio", type: Sync.service, domain: "local.", interface: nil)
@@ -87,8 +99,9 @@ extension SyncTests {
     try destination.commit { $0.selection.wifiOnly = false }
     var macTrust: TrustedDevice?
     var phoneTrust: TrustedDevice?
-    let mac = Sync(source, trusted: nil, lyricsProvider: SampleLyrics(), remember: { macTrust = $0 })
-    let phone = Sync(destination, trusted: nil, remember: { phoneTrust = $0 })
+    let mac = Sync(source, restoreTrust: { _ in macTrust },
+                   lyricsProvider: SampleLyrics(), remember: { macTrust = $0 })
+    let phone = Sync(destination, restoreTrust: { _ in phoneTrust }, remember: { phoneTrust = $0 })
     mac.enabled = true
     phone.enabled = true
     let params = NWParameters.tcp

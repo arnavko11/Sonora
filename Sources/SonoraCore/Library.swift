@@ -26,7 +26,24 @@ public struct Song: Codable, Identifiable, Hashable, Sendable {
   public var artwork: Data?
   public var lyrics: Lyrics?
   public var synced = false
-  public var albumKey: String { album + " · " + artist }
+  public var albumArtist: String?
+  private static let guestSeparator = try! NSRegularExpression(
+    pattern: #"(?i)\s*[\(\[]?\b(?:feat(?:uring)?|ft|with)\.?\s+|[,;]\s+|\s+[&/]\s+|\x00"#)
+
+  public var albumCredit: String {
+    if let credit = albumArtist?.trimmingCharacters(in: .whitespacesAndNewlines), !credit.isEmpty {
+      return credit
+    }
+    // Older imports only have track credits. Keep those intact for playback and search.
+    guard album != "Unknown Album", !album.isEmpty,
+      let match = Self.guestSeparator.firstMatch(
+        in: artist, range: NSRange(artist.startIndex..., in: artist)),
+      let separator = Range(match.range, in: artist)
+    else { return artist }
+    let lead = artist[..<separator.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    return lead.isEmpty ? artist : lead
+  }
+  public var albumKey: String { album + " · " + albumCredit }
   public init(id: String, ext: String, bytes: Int64, title: String) {
     self.id = id
     self.ext = ext
@@ -56,6 +73,17 @@ public struct Library: Codable, Sendable {
   public var selection = Selection()
   public var lastSync: Date?
   public init() {}
+  public mutating func migrateAlbumSelections() {
+    let saved = selection.albums
+    guard !saved.isEmpty else { return }
+    for song in songs.values {
+      let oldKey = song.album + " · " + song.artist
+      if saved.contains(oldKey), oldKey != song.albumKey {
+        selection.albums.remove(oldKey)
+        selection.albums.insert(song.albumKey)
+      }
+    }
+  }
   public mutating func insert(_ song: Song) {
     if var old = songs[song.id] {
       if !song.synced { old.synced = false }

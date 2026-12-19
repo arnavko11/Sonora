@@ -65,7 +65,7 @@ struct Devices: View {
         if network {
           Button("Reconnect") {
             sync.stop()
-            sync.start()
+            sync.start(allowKeychainPrompt: true)
           }
         }
       }
@@ -156,7 +156,7 @@ struct SettingsView: View {
   @AppStorage("theme") var theme = "Dark"
   @AppStorage("lyricsURL") var endpoint = ""
   @AppStorage("notifications") var notifications = false
-  @State var token = Vault.read("genius") ?? ""
+  @State var token = ""
   @State var saved = ""
   var body: some View {
     let songs = model.store.songs
@@ -187,6 +187,9 @@ struct SettingsView: View {
       Section("Lyrics") {
         TextField("Optional licensed HTTPS endpoint", text: $endpoint)
         SecureField("Optional Genius token", text: $token)
+          .onAppear {
+            if token.isEmpty { token = Vault.read("genius") ?? "" }
+          }
         Text(
           "Lyrics lookup sends track details to LRCLIB by default. Sync looks up missing lyrics for selected songs and saves matches on both devices. A custom provider must allow offline transfer."
         ).font(.caption)

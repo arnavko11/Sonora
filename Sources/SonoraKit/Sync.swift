@@ -12,8 +12,8 @@ struct TrustedDevice: Codable {
   let name: String
   let credential: Data
 
-  static func load() -> TrustedDevice? {
-    guard let text = Vault.read("trusted-device-v2"),
+  static func load(allowPrompt: Bool = false) -> TrustedDevice? {
+    guard let text = Vault.read("trusted-device-v2", allowPrompt: allowPrompt),
       let device = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
       device.credential.count == 32 else { return nil }
     return device
@@ -49,15 +49,16 @@ struct TrustedDevice: Codable {
   private var endpoint: NWEndpoint?
   private let network = DispatchQueue(label: "sonora.network")
   private let lyricsProvider: LyricsProvider?
+  private let restoreTrust: (Bool) -> TrustedDevice?
   private let remember: (TrustedDevice?) throws -> Void
   init(
-    _ store: Store, trusted: TrustedDevice? = TrustedDevice.load(),
+    _ store: Store, restoreTrust: @escaping (Bool) -> TrustedDevice? = TrustedDevice.load,
     lyricsProvider: LyricsProvider? = nil,
     remember: @escaping (TrustedDevice?) throws -> Void = TrustedDevice.save
   ) {
     self.store = store
     self.lyricsProvider = lyricsProvider
-    self.trusted = trusted
+    self.restoreTrust = restoreTrust
     self.remember = remember
   }
 
@@ -160,8 +161,10 @@ struct TrustedDevice: Codable {
     busy = false
     status = "Disconnected"
   }
-  func start() {
+
+  func start(allowKeychainPrompt: Bool = false) {
     guard !enabled else { return }
+    if trusted == nil { trusted = restoreTrust(allowKeychainPrompt) }
     attempts = 0
     enabled = true
     autoJoin = true

@@ -160,19 +160,15 @@ struct Shell: View {
         .allowsHitTesting(!model.expanded)
         .accessibilityHidden(model.expanded)
         .overlay {
-          // Keep the tabs mounted so another swipe can interrupt the closing spring.
-          ZStack {
-            if model.expanded {
-              PhonePlayer()
-                .environment(\.colorScheme, .dark)
-                .accessibilityAction(.escape) { model.expanded = false }
-                .transition(reduceMotion ? .opacity :
-                  .scale(scale: 0.32, anchor: UnitPoint(x: 0.5, y: 0.91)).combined(with: .opacity))
-            }
-          }
-          .allowsHitTesting(model.expanded)
-          .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04),
-                     value: model.expanded)
+          // Keep the artwork, controls and route picker laid out between swipes.
+          PhonePlayer()
+            .environment(\.colorScheme, .dark)
+            .accessibilityAction(.escape) { model.expanded = false }
+            .scaleEffect(model.expanded || reduceMotion ? 1 : 0.96, anchor: .bottom)
+            .opacity(model.expanded ? 1 : 0)
+            .animation(.easeOut(duration: reduceMotion ? 0.08 : 0.14), value: model.expanded)
+            .allowsHitTesting(model.expanded)
+            .accessibilityHidden(!model.expanded)
         }
       #else
         .allowsHitTesting(!model.expanded)

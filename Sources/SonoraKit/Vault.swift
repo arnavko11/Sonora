@@ -9,8 +9,14 @@ enum Vault {
       kSecAttrAccount as String: name,
     ]
   }
-  static func read(_ name: String) -> String? {
+  static func read(_ name: String, allowPrompt: Bool = false) -> String? {
     var request = query(name)
+    #if os(macOS)
+      // Automatic reads must never interrupt launch with a Keychain dialog.
+      if !allowPrompt {
+        request[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+      }
+    #endif
     request[kSecReturnData as String] = true
     var value: CFTypeRef?
     guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
