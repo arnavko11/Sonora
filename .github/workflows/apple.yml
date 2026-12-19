@@ -35,7 +35,11 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         run: |
-          app="$PWD/DerivedData/Build/Products/Release/SONORA.app/Contents"
+          mount="$RUNNER_TEMP/soundcloud"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dist/SONORA.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/SONORA.app/Contents"
           cd "$RUNNER_TEMP"
           "$app/MacOS/uv" run --no-config --no-project --isolated --managed-python --python 3.12 \
             --with-requirements "$app/Resources/requirements.txt" "$app/Resources/importer.py" \
