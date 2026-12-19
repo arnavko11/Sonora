@@ -45,6 +45,20 @@ def check():
                     emit.assert_called_once_with("file", path=path.name, source=song.url, name=song.name)
                     assert File(path, easy=True)["title"] == ["Tone"]
                     assert importer.valid_audio(path, song)
+                    # Simulate a primary outage and route a verified secondary row
+                    # through the real local transfer, conversion and tag writer.
+                    song.song_id = "b" * 22
+                    emit.reset_mock()
+                    row = {"title": song.name, "artist": song.artist, "duration": 8}
+                    with patch.object(importer, "attempt_track", return_value=(None, None)), \
+                         patch.object(importer, "soundcloud_provider", return_value=provider), \
+                         patch.object(importer, "soundcloud_matches", return_value=[(url, row)]):
+                        importer.import_track(song, client)
+                    path = Path(song.song_id + ".mp3")
+                    emit.assert_called_once_with("file", path=path.name, source=song.url,
+                                                 name=song.name, provider="SoundCloud")
+                    assert File(path, easy=True)["title"] == ["Tone"]
+                    assert importer.valid_audio(path, song)
                     song.duration = 30
                     assert not importer.valid_audio(path, song)
             finally:

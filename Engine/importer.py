@@ -2,7 +2,9 @@
 import contextlib
 from dataclasses import replace
 import errno
+from functools import cache
 import importlib.metadata
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -264,6 +266,53 @@ def attempt_track(song, client):
     return None, reason
 
 
+@cache
+def soundcloud_provider():
+    # Lazy initialization keeps an unavailable secondary provider off the startup path.
+    from spotdl.providers.audio.soundcloud import SoundCloud
+    return SoundCloud()
+
+
+def soundcloud_matches(song, provider):
+    # Use the track-only API to avoid an extra album request per search result.
+    tracks = provider.client.search_tracks(f"{song.artist} {base_title(song.name)}")
+    choices = {}
+    for track in islice(tracks, 20):
+        if not (track.public and track.user.verified and track.streamable
+                and track.policy in {"ALLOW", "MONETIZE"} and track.full_duration
+                and any(not t.snipped and "/preview/" not in t.url
+                        for t in track.media.transcodings)):
+            continue
+        url = track.permalink_url
+        if not url.startswith("https://soundcloud.com/"):
+            continue
+        row = dict(title=track.title, artist=track.user.username,
+                   duration=track.full_duration / 1000)
+        if matches(song, row):
+            choices[url] = row
+    return sorted(choices.items(), key=lambda item: (
+        abs(item[1]["duration"] - song.duration), item[0]))[:3]
+
+
+def try_soundcloud(song):
+    provider = soundcloud_provider()
+    reason = None
+    for url, row in soundcloud_matches(song, provider):
+        try:
+            data = provider.get_download_metadata(url, download=False)
+            if not verified_audio(song, data, row):
+                continue
+            song.download_url = url
+            return save_verified(song, data), None
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                return None, "Not enough disk space"
+            reason = "Couldn’t save SoundCloud audio"
+        except Exception:
+            reason = "SoundCloud audio unavailable"
+    return None, reason
+
+
 def import_track(song, client):
     # One fresh search after a transient failure. Never retry disk or access failures.
     for attempt in range(2):
@@ -284,6 +333,15 @@ def import_track(song, client):
         if not attempt:
             song.download_url = None
             time.sleep(1)
+    if reason not in ("Not enough disk space", "Couldn’t save audio tags", "Missing dependency"):
+        try:
+            path, fallback_error = try_soundcloud(song)
+            if path:
+                emit("file", path=path.name, source=song.url, name=song.name, provider="SoundCloud")
+                return
+            reason = fallback_error or reason
+        except Exception:
+            reason = reason or "SoundCloud search unavailable"
     if reason:
         emit("failed", name=song.name, reason=reason)
     else:
@@ -322,7 +380,13 @@ def run(link, client):
                     if failure_code(exc) in ("access", "limited", "dependencies"):
                         raise
                     time.sleep(1)
-                    song = reinit_song(song)
+                    try:
+                        song = reinit_song(song)
+                    except Exception as retry_error:
+                        # Collection rows already have a title, artist, ID and duration.
+                        # Missing optional Spotify details needn't block provider lookup.
+                        if failure_code(retry_error) in ("access", "limited", "dependencies"):
+                            raise
             import_track(song, client)
         except Exception as exc:
             emit("failed", name=song.name, reason=type(exc).__name__)
@@ -343,6 +407,13 @@ def main():
                         "ffmpeg": get_ffmpeg_exe(), "lyrics_providers": [],
                         "overwrite": "force", "only_verified_results": True, "load_config": False,
                     })
+    if sys.argv[1] == "--check-soundcloud":
+        results = soundcloud_provider().client.search_tracks("Rick Astley Never Gonna Give You Up")
+        tracks = list(islice(results, 10))
+        if not tracks:
+            raise LookupError("Empty collection")
+        emit("soundcloud", total=len(tracks), verified=sum(bool(t.user.verified) for t in tracks))
+        return
     if sys.argv[1] == "--check-runtime":
         emit("ready")
         return

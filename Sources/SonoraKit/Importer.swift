@@ -47,9 +47,15 @@
     }
   }
 
+  struct ImportRow: Identifiable {
+    let id = UUID()
+    let text: String
+    init(_ text: String) { self.text = text }
+  }
+
   struct ImportEvent: Decodable {
     let kind: String
-    var name, cover, path, source, reason: String?
+    var name, cover, path, source, reason, provider: String?
     var total, pid: Int?
   }
   @MainActor @Observable final class Importer {
@@ -59,8 +65,8 @@
     var current = ""
     var total = 0
     var complete = 0
-    var completedTitles: [String] = []
-    var issues: [String] = []
+    var completedTitles: [ImportRow] = []
+    var issues: [ImportRow] = []
     var process: Process?
     var worker: Int32?
     var cancelled = false
@@ -95,7 +101,7 @@
       cover = nil
       current = "Checking Python and dependencies…"
       defer {
-        cancel()
+        if !cancelled && process?.isRunning == true { cancel() }
         process = nil
         worker = nil
         running = false
@@ -182,12 +188,12 @@
             guard let url = event.source, let id = existing[url],
               let song = store.library.songs[id], Media.size(store.file(song)) == song.bytes
             else {
-              issues.append(name + " • Local copy missing")
+              issues.append(ImportRow(name + " • Local copy missing"))
               continue
             }
             importedIDs.append(id)
             complete += 1
-            completedTitles.append(name + " • Already in playlist")
+            completedTitles.append(ImportRow(name + " • Already in playlist"))
           case "file":
             guard let file = event.path,
               file.range(of: #"^[A-Za-z0-9]+\.mp3$"#, options: .regularExpression) != nil
@@ -197,10 +203,10 @@
                 folder.appending(path: file), spotify: event.source, list: list)
               importedIDs.append(installed.id)
               complete += 1
-              completedTitles.append(name)
-            } catch { issues.append(name + " • " + error.localizedDescription) }
-          case "unavailable": issues.append(name + " • No verified match")
-          case "failed": issues.append(name + " • " + (event.reason ?? "Failed"))
+              completedTitles.append(ImportRow(name + " • " + (event.provider ?? "YouTube Music")))
+            } catch { issues.append(ImportRow(name + " • " + error.localizedDescription)) }
+          case "unavailable": issues.append(ImportRow(name + " • No verified match"))
+          case "failed": issues.append(ImportRow(name + " • " + (event.reason ?? "Failed")))
           case "fatal":
             throw ImportFailure.provider(event.reason)
           case "done": finished = true
@@ -240,7 +246,7 @@
         failure = error as? ImportFailure
         title = total == 0 ? "Import couldn’t start" : "Import interrupted"
         current = error.localizedDescription
-        issues.append(current)
+        issues.append(ImportRow(current))
       }
     }
   }

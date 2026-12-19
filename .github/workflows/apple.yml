@@ -31,6 +31,15 @@ jobs:
         run: xcodebuild -quiet -project SONORA.xcodeproj -scheme SONORAMac -destination 'generic/platform=macOS' -configuration Release -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO build
       - name: Package and verify
         run: Scripts/package-mac.sh
+      - name: Check SoundCloud search without downloading audio
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          app="$PWD/DerivedData/Build/Products/Release/SONORA.app/Contents"
+          cd "$RUNNER_TEMP"
+          "$app/MacOS/uv" run --no-config --no-project --isolated --managed-python --python 3.12 \
+            --with-requirements "$app/Resources/requirements.txt" "$app/Resources/importer.py" \
+            --check-soundcloud </dev/null
       - name: Check public track metadata without downloading audio
         timeout-minutes: 2
         continue-on-error: true

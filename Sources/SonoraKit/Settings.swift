@@ -211,7 +211,7 @@ struct SettingsView: View {
             prompt: Text("Paste a playlist, album or track URL")
           )
           .labelsHidden().disabled(importer.running)
-          Text("Use a public Spotify link. No Spotify login or developer keys are required.").font(
+          Text("Public Spotify links need no login. SONORA checks YouTube Music first, then verified SoundCloud uploads if needed.").font(
             .caption
           ).foregroundStyle(.secondary)
           Toggle(
@@ -250,11 +250,9 @@ struct SettingsView: View {
                 "\(importer.complete) imported • \(importer.total) tracks • \(importer.issues.count) issues"
               )
               DisclosureGroup("Completed tracks") {
-                ForEach(importer.completedTitles.indices, id: \.self) {
-                  Text(importer.completedTitles[$0])
-                }
+                ForEach(importer.completedTitles) { row in Text(row.text) }
               }
-              ForEach(importer.issues.indices, id: \.self) { Text(importer.issues[$0]) }
+              ForEach(importer.issues) { row in Text(row.text) }
             }
           }
         }

@@ -14,6 +14,10 @@ import importer
 
 class ImportTests(unittest.TestCase):
     def setUp(self):
+        fallback = patch.object(importer, "soundcloud_provider")
+        self.cloud = fallback.start().return_value
+        self.cloud.client.search_tracks.return_value = []
+        self.addCleanup(fallback.stop)
         sleeper = patch.object(importer.time, "sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
@@ -206,6 +210,38 @@ class ImportTests(unittest.TestCase):
         for results in (rows, rows[::-1]):
             provider.get_results.return_value = results
             self.assertEqual([url for url, _ in importer.candidates(song, downloader)], ["8", "9"])
+
+    def test_soundcloud_recovers_only_verified_full_tracks(self):
+        song = SimpleNamespace(name="Echo", artist="Nova", url="spotify", duration=100)
+
+        def track(name, verified=True, policy="ALLOW", snipped=False, artist="Nova"):
+            return SimpleNamespace(
+                public=True, streamable=True, policy=policy, full_duration=100000,
+                user=SimpleNamespace(verified=verified, username=artist), title="Nova - Echo",
+                media=SimpleNamespace(transcodings=[SimpleNamespace(snipped=snipped, url="audio")]),
+                permalink_url="https://soundcloud.com/nova/" + name)
+
+        rows = [track("fake", verified=False), track("limited", policy="SNIP"),
+                track("short", snipped=True), track("wrong", artist="Other"), track("real")]
+        self.cloud.client.search_tracks.return_value = rows
+        self.cloud.get_download_metadata.return_value = dict(title="Echo", artist="Nova", duration=100)
+        with patch.object(importer, "attempt_track", side_effect=ConnectionError()), \
+             patch.object(importer, "save_verified", return_value=Path("file.mp3")), \
+             patch.object(importer, "emit") as emit:
+            importer.import_track(song, object())
+            self.cloud.get_download_metadata.assert_called_once_with(rows[-1].permalink_url,
+                                                                     download=False)
+            emit.assert_called_once_with("file", name="Echo", path="file.mp3", source="spotify",
+                                         provider="SoundCloud")
+
+    def test_no_secondary_search_after_success_or_storage_error(self):
+        song = SimpleNamespace(name="Echo", url="spotify")
+        with patch.object(importer, "attempt_track", side_effect=[
+                (Path("song.mp3"), None), (None, "Not enough disk space")]), \
+             patch.object(importer, "emit"):
+            importer.import_track(song, object())
+            importer.import_track(song, object())
+            self.cloud.client.search_tracks.assert_not_called()
 
     def test_worker_cancellation(self):
         with tempfile.TemporaryDirectory() as root, subprocess.Popen(
