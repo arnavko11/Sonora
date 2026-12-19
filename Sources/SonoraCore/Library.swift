@@ -73,7 +73,11 @@ public struct Library: Codable, Sendable {
   public mutating func receive(_ song: Song) {
     var copy = song
     if let old = songs[song.id] {
-      guard old.synced else { return }
+      guard old.synced else {
+        if old.lyrics == nil, let lyrics = song.lyrics { songs[song.id]?.lyrics = lyrics }
+        return
+      }
+      copy.lyrics = song.lyrics ?? old.lyrics
       copy.favorite = old.favorite
       copy.played = old.played
       copy.plays = old.plays

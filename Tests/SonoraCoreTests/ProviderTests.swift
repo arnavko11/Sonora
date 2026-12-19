@@ -89,3 +89,17 @@ extension ProviderTests {
     XCTAssertEqual(try PublicLyricsProvider.parse(data, song: song).lines, [Line("Timed", 3)])
   }
 }
+
+extension ProviderTests {
+  func testSkipIncompleteLyricsResults() throws {
+    var song = Song(id: "song", ext: "mp3", bytes: 1, title: "How Bout Now")
+    song.artist = "Drake"
+    song.duration = 235
+    let data = Data(#"""
+      [null, {}, {"duration":null,"artistName":"Drake","trackName":"How Bout Now"},
+       {"duration":235,"trackName":"How Bout Now","artistName":"Drake","syncedLyrics":false},
+       {"duration":"235","trackName":"How Bout Now","artistName":"Drake","plainLyrics":"Sample"}]
+      """#.utf8)
+    XCTAssertEqual(try PublicLyricsProvider.parse(data, song: song).lines, [Line("Sample")])
+  }
+}

@@ -80,7 +80,7 @@ enum Media {
   var library = Library()
   var error: String?
   var status = ""
-  var displayLyrics: [String: Lyrics] = [:]
+  @ObservationIgnored private var lookups: [String: Task<Void, Never>] = [:]
   var lyricsState: [String: String] = [:]
   let root: URL
   private let database: ModelContainer
@@ -140,7 +140,7 @@ enum Media {
         if next.songs[id] == nil || library.songs[id]?.title != next.songs[id]?.title
           || library.songs[id]?.artist != next.songs[id]?.artist
         {
-          displayLyrics[id] = nil
+          lookups.removeValue(forKey: id)?.cancel()
           lyricsState[id] = nil
         }
       }
@@ -222,33 +222,34 @@ enum Media {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  func lookup(_ song: Song, provider: LyricsProvider? = nil) {
-    guard lyricsState[song.id] != "Searching" else { return }
-    let displayOnly = provider == nil && lyricsEndpoint.isEmpty
+  @discardableResult
+  func lookup(_ song: Song, provider: LyricsProvider? = nil) -> Task<Void, Never> {
+    if let task = lookups[song.id] { return task }
     let service: LyricsProvider
     if let provider { service = provider }
-    else if displayOnly { service = PublicLyricsProvider() }
+    else if lyricsEndpoint.isEmpty { service = PublicLyricsProvider() }
     else { service = LicensedProvider(endpoint: lyricsEndpoint, token: Vault.read("genius") ?? "") }
     lyricsState[song.id] = "Searching"
-    Task {
+    let task = Task { @MainActor in
+      defer {
+        if !Task.isCancelled { lookups[song.id] = nil }
+      }
       do {
         let lyrics = try await service.fetch(song)
-        guard library.songs[song.id]?.title == song.title,
-          library.songs[song.id]?.artist == song.artist
-        else {
-          lyricsState[song.id] = nil
-          return
-        }
-        if displayOnly {
-          displayLyrics[song.id] = lyrics
-        } else {
-          try commit { $0.songs[song.id]?.lyrics = lyrics }
-          displayLyrics[song.id] = nil
-        }
+        guard !Task.isCancelled, library.songs[song.id]?.title == song.title,
+          library.songs[song.id]?.artist == song.artist else { return }
+        try commit { $0.songs[song.id]?.lyrics = lyrics }
         lyricsState[song.id] = "Found"
-      } catch Problem.missing { lyricsState[song.id] = "Not found" } catch {
-        lyricsState[song.id] = error.localizedDescription
+      } catch {
+        guard !Task.isCancelled else { return }
+        if case Problem.missing = error {
+          lyricsState[song.id] = "No matching lyrics found"
+        } else {
+          lyricsState[song.id] = "Lyrics unavailable. Try again later."
+        }
       }
     }
+    lookups[song.id] = task
+    return task
   }
 }

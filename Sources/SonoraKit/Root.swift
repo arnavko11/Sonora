@@ -137,6 +137,15 @@ struct Shell: View {
           }
         }
         .animation(.spring(duration: 0.36), value: model.expanded)
+        .alert("Pair a device?", isPresented: Binding(
+          get: { model.sync.request != nil && !model.sync.confirming && model.route != .devices
+            && !model.preferences }, set: { _ in }), presenting: model.sync.request
+        ) { request in
+          Button("Confirm") { model.sync.confirm(request.id) }
+          Button("Cancel", role: .cancel) { model.sync.decline(request.id) }
+        } message: { request in
+          Text("Confirm only if \(request.name) also shows \(request.comparison). This replaces any previous pairing.")
+        }
         .dropDestination(for: URL.self) { urls, _ in
           Task { await store.importFiles(urls) }
           return true
@@ -164,7 +173,7 @@ struct Shell: View {
         if network { model.sync.start() } else { model.sync.stop() }
       }
       .onChange(of: phase) {
-        if phase == .active && network && model.sync.peer.isEmpty {
+        if phase == .active && network && model.sync.peer.isEmpty && !model.sync.connecting {
           model.sync.stop()
           model.sync.start()
         }

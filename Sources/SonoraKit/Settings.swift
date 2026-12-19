@@ -22,7 +22,7 @@ struct Devices: View {
       })
   }
   var body: some View {
-    @Bindable var sync = model.sync
+    let sync = model.sync
     let library = model.store.library
     Form {
       Section("Local network") {
@@ -47,24 +47,30 @@ struct Devices: View {
         }
       }
       if network {
-        #if os(macOS)
-          Section("Pair one iPhone") {
-            Text(
-              "Copy this private key to your iPhone using a trusted channel. Anyone with the key can receive your selection."
-            )
-            Button("Copy pairing key for one minute") {
-              let pasteboard = NSPasteboard.general
-              pasteboard.clearContents()
-              pasteboard.setString(sync.code, forType: .string)
-              let revision = pasteboard.changeCount
-              Task {
-                try? await Task.sleep(for: .seconds(60))
-                if pasteboard.changeCount == revision { pasteboard.clearContents() }
-              }
+        if let request = sync.request {
+          Section("Pair with \(request.name)?") {
+            Text(request.comparison).font(.largeTitle.monospacedDigit().bold()).tracking(4)
+            Text("Confirm only if both screens show the same number.")
+            if let trusted = sync.trusted {
+              Text("This will replace \(trusted.name) as your paired device.")
             }
-            Button("Forget device and change key") { sync.rotate() }
+            if !sync.confirming {
+              Button("Confirm") { sync.confirm(request.id) }.buttonStyle(.borderedProminent)
+            }
+            Button("Cancel", role: .cancel) { sync.decline(request.id) }
+          }
+        } else if let trusted = sync.trusted {
+          Section("Paired device") {
+            Text(trusted.name)
+            Button("Forget device", role: .destructive) { sync.forget() }
+          }
+        }
+        #if os(macOS)
+          if sync.request == nil && sync.trusted == nil {
+            Text("Select this Mac on your iPhone, then confirm on both devices.")
           }
           Section("Sync original files") {
+            Text("Sync checks selected songs for missing lyrics using your lyrics provider.").font(.caption)
             Toggle("Sync when connected", isOn: option(\.auto))
             Toggle("Include new imports", isOn: option(\.addNew))
             Toggle("Remove deselected synced songs", isOn: option(\.prune))
@@ -93,18 +99,12 @@ struct Devices: View {
             }
           }
         #else
-          Section("Pair with Mac") {
-            SecureField("Paste private pairing key", text: $sync.code).textInputAutocapitalization(
-              .never)
-            ForEach(sync.nearby, id: \.self) { endpoint in
-              Button(Sync.name(endpoint)) { sync.join(endpoint) }.disabled(!sync.peer.isEmpty)
-            }
-            Button("Forget Mac") {
-              sync.stop()
-              sync.code = ""
-              try? Vault.save("", "pairing")
-              UserDefaults.standard.removeObject(forKey: "mac")
-              network = false
+          if sync.peer.isEmpty && sync.request == nil {
+            Section("Nearby Macs") {
+              if sync.nearby.isEmpty { Text("Searching for Macs…") }
+              ForEach(sync.nearby, id: \.self) { endpoint in
+                Button(Sync.name(endpoint)) { sync.join(endpoint) }.disabled(sync.connecting)
+              }
             }
           }
           if !sync.pending.isEmpty {
@@ -162,7 +162,7 @@ struct SettingsView: View {
         TextField("Optional licensed HTTPS endpoint", text: $endpoint)
         SecureField("Optional Genius token", text: $token)
         Text(
-          "By default, opening lyrics for Spotify songs or choosing Look up lyrics sends the title and artist to LRCLIB. Results stay in memory. Configure a licensed endpoint for automatic offline lyrics and sync. Genius only helps identify songs."
+          "Lyrics lookup sends track details to LRCLIB by default. Sync looks up missing lyrics for selected songs and saves matches on both devices. A custom provider must allow offline transfer."
         ).font(.caption)
         Button("Save Genius token") {
           do {

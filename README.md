@@ -23,7 +23,7 @@ The Python worker is the only automated audio acquisition path. Local imports ne
 
 ## Lyrics
 
-With the endpoint blank, opening the lyrics panel for a Spotify import or choosing **Look up lyrics** searches LRCLIB by title and artist. No key is needed. SONORA checks the duration and displays timed or plain lyrics in memory. Public results are excluded from offline storage and sync.
+With the endpoint blank, opening the lyrics panel for a Spotify import or choosing **Look up lyrics** searches LRCLIB by title and artist. No key is needed. Sync looks up missing lyrics for each selected track, including existing iPhone tracks. Title, artist and sometimes album and duration go to the provider. Timed or plain lyrics are saved with the song for offline use. Missing lyrics never prevent audio transfer.
 
 ### Optional licensed endpoint
 
@@ -41,18 +41,18 @@ Configure a licensed provider that authorizes offline storage and transfer to yo
 }
 ```
 
-Each line can include a numeric seconds field. SONORA discards timing when values are missing, unordered or beyond track duration. Only a matching title and artist with explicit permission are saved. Spotify imports start a lookup automatically. With a blank endpoint, lookup happens when viewing lyrics. Use the song menu or lyrics view to retry. Genius search does not grant reproduction rights and the app never scrapes Genius pages.
+Each line can include a numeric seconds field. SONORA discards timing when values are missing, unordered or beyond track duration. Only a matching title and artist with explicit permission are saved. Spotify imports start a lookup automatically. With a blank endpoint, lookup happens when viewing lyrics or syncing. Use the song menu or lyrics view to retry. Genius search does not grant reproduction rights and the app never scrapes Genius pages.
 
 No audio is sent to an AI service. On-device speech transcription can diverge from sung words and accompaniment. A reliable aligner would need a vocal model, confidence calibration and licensed evaluation recordings. This version uses provider line timing only and leaves untimed lyrics readable without synthetic timestamps.
 
 ## Wi-Fi setup
 
 1. Enable wireless sync in Connected Devices on Mac and Library → Connected Devices on iPhone. Allow Local Network access and incoming connections. Use the same trusted LAN. Disable Require Wi-Fi interface on the Mac if it connects by Ethernet. Guest network isolation or a blocked Bonjour service can prevent discovery.
-2. Copy the Mac pairing key and transfer it privately to the iPhone. Paste it in the secure field and tap the discovered Mac. The Mac clears an unchanged clipboard after one minute. The shared key remains valid until rotated. Treat it like a password. Use Forget device and change key on Mac to revoke it.
+2. Update both devices to beta 6 or later. Tap the Mac on iPhone, compare the six digits on both screens, and choose Confirm on each device only if they match. No typing or copying is needed. SONORA remembers the approved device in Keychain. Choose Forget device to require confirmation again.
 3. Select songs, albums, artists or playlists on Mac and press Sync. Optionally enable sync on connection and inclusion of new imports. Keep the iPhone app open until both devices report completion. iOS can suspend network work in the background. Reconnect and sync again to resume. The iPhone stores full original files, artwork and authorized lyrics and can play them with Wi-Fi disabled.
 4. Pruning is off by default. With confirmation enabled, review deselected songs in the phone's Wi-Fi Sync screen. Only previously synchronized songs qualify. Locally imported copies of identical files are protected. Sync replaces Mac-managed playlists, preserving phone-created lists.
 
-Bonjour advertises _sonora._tcp. Network.framework uses TCP with ephemeral Curve25519, a 256-bit pairing secret, HKDF-SHA256 and directional ChaChaPoly keys. Authenticated message counters reject replay. Each sync sends selected IDs and playlist order, refreshes metadata, checks existing files, resumes partial files by byte offset and verifies SHA-256 before an atomic rename. The protocol supports one active phone and one selection set per Mac. It has not had a third-party security audit.
+Bonjour advertises _sonora._tcp. Network.framework uses TCP with ephemeral Curve25519, a commit-and-reveal exchange for comparison on first use, a device-local Keychain credential for reconnects, HKDF-SHA256 and directional ChaChaPoly keys. Authenticated message counters reject replay. Each sync sends selected IDs and playlist order, refreshes metadata, checks existing files, resumes partial files by byte offset and verifies SHA-256 before an atomic rename. The protocol supports one active phone and one selection set per Mac. It has not had a third-party security audit.
 
 ## Build, test and export
 

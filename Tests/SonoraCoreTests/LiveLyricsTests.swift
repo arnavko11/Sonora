@@ -10,5 +10,11 @@ final class LiveLyricsTests: XCTestCase {
     song.duration = 213
     let lyrics = try await PublicLyricsProvider().fetch(song)
     XCTAssertFalse(lyrics.lines.isEmpty)
+    song.title = "How Bout Now"
+    song.artist = "Drake"
+    song.album = "Care Package"
+    song.duration = 235
+    let second = try await PublicLyricsProvider().fetch(song)
+    XCTAssertFalse(second.lines.isEmpty)
   }
 }

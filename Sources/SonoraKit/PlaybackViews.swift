@@ -196,7 +196,7 @@ struct LyricsView: View {
   @Environment(Model.self) var model
   var body: some View {
     if let song = model.player.song {
-      if let lyrics = song.lyrics ?? model.store.displayLyrics[song.id] {
+      if let lyrics = song.lyrics {
         let active = lyrics.active(model.player.position)
         ScrollViewReader { proxy in
           ScrollView {

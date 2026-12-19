@@ -83,7 +83,9 @@ jobs:
 
           **iPhone (iOS 18+).** SONORA-unsigned.ipa requires signing and provisioning before installation. SHA256SUMS.txt covers all three downloads.
 
-          **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation. Retry Import now keeps previous results safe while resetting the form. SONORA checks verified SoundCloud uploads when YouTube Music fails, skips previews and checks MP3 duration. Lyrics can be looked up through LRCLIB without an API key. Now Playing scales the artwork and controls to the Mac window.
+          **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation.
+
+          **Update both devices for sync.** Select your Mac on iPhone, compare the displayed numbers and confirm on both devices. Earlier versions use an incompatible pairing protocol. Sync now looks up missing lyrics for selected songs and saves matches for offline listening, including tracks already on the phone.
           NOTES
           printf '\n[Build and test results](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$RUN_ID" >> notes.md
           gh release create "$TAG" SONORA.pkg SONORA.dmg SONORA-unsigned.ipa SHA256SUMS.txt --target "$COMMIT" --prerelease --title "SONORA ${TAG#v}" --notes-file notes.md

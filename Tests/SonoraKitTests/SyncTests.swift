@@ -55,6 +55,12 @@ final class SyncTests: XCTestCase {
   }
 }
 
+private struct SampleLyrics: LyricsProvider {
+  func fetch(_ song: Song) async throws -> Lyrics {
+    Lyrics(source: "Test", lines: [Line("Test line", 3)])
+  }
+}
+
 extension SyncTests {
   @MainActor func testEncryptedLoopbackSync() async throws {
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -67,7 +73,7 @@ extension SyncTests {
     var song = Song(
       id: try Media.hash(staging), ext: "mp3", bytes: Int64(bytes.count), title: "Protocol test")
     song.duration = 10
-    song.lyrics = Lyrics(source: "Test", lines: [Line("Test line", 3)])
+    let expected = try await SampleLyrics().fetch(song)
     try FileManager.default.moveItem(at: staging, to: source.file(song))
     try bytes.prefix(100).write(to: destination.partial(song))
     try source.commit { db in
@@ -79,10 +85,10 @@ extension SyncTests {
       db.selection.auto = true
     }
     try destination.commit { $0.selection.wifiOnly = false }
-    let mac = Sync(source)
-    let phone = Sync(destination, remember: { _, _ in })
-    mac.code = Data(repeating: 42, count: 32).base64EncodedString()
-    phone.code = mac.code
+    var macTrust: TrustedDevice?
+    var phoneTrust: TrustedDevice?
+    let mac = Sync(source, trusted: nil, lyricsProvider: SampleLyrics(), remember: { macTrust = $0 })
+    let phone = Sync(destination, trusted: nil, remember: { phoneTrust = $0 })
     mac.enabled = true
     phone.enabled = true
     let params = NWParameters.tcp
@@ -106,14 +112,64 @@ extension SyncTests {
     let port = try XCTUnwrap(listener.port)
     XCTAssertGreaterThan(port.rawValue, 0)
     print("Loopback server listening on", port.rawValue)
-    phone.join(.hostPort(host: .ipv4(.loopback), port: port), using: .tcp)
+    let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
+    phone.join(endpoint, using: .tcp)
+    for _ in 0..<200 where mac.request == nil || phone.request == nil {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let rejected = try XCTUnwrap(mac.request)
+    phone.confirm(try XCTUnwrap(phone.request).id)
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertNil(source.library.lastSync)
+    XCTAssertTrue(destination.songs.isEmpty)
+    XCTAssertNil(macTrust)
+    XCTAssertNil(phoneTrust)
+    mac.decline(rejected.id)
+    for _ in 0..<200 where phone.connecting {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    XCTAssertNil(phone.request)
+    phone.join(endpoint, using: .tcp)
+    for _ in 0..<200 where mac.request == nil || phone.request == nil {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let first = try XCTUnwrap(mac.request)
+    let second = try XCTUnwrap(phone.request)
+    XCTAssertEqual(first.comparison, second.comparison)
+    XCTAssertEqual(first.comparison.count, 6)
+    mac.confirm(rejected.id)
+    XCTAssertFalse(mac.confirming)
+    mac.confirm(first.id)
+    phone.confirm(second.id)
     for _ in 0..<200 where source.library.lastSync == nil {
       try await Task.sleep(for: .milliseconds(50))
     }
     XCTAssertNotNil(source.library.lastSync, "\(mac.status) / \(phone.status)")
-    XCTAssertEqual(destination.songs.first?.lyrics, song.lyrics)
+    XCTAssertEqual(source.songs.first?.lyrics, expected)
+    XCTAssertEqual(destination.songs.first?.lyrics, expected)
+    XCTAssertNotNil(macTrust)
+    XCTAssertEqual(macTrust?.credential, phoneTrust?.credential)
     XCTAssertEqual(destination.library.lists.first?.ids, [song.id])
     XCTAssertEqual(try Data(contentsOf: destination.file(song)), bytes)
     XCTAssertTrue(destination.songs.first?.synced == true)
+
+    // A trusted reconnect must refresh lyrics even when no audio bytes are missing.
+    mac.stop()
+    phone.stop()
+    try destination.commit { $0.songs[song.id]?.lyrics = nil }
+    try source.commit { $0.lastSync = nil }
+    mac.enabled = true
+    phone.enabled = true
+    phone.join(endpoint, using: .tcp)
+    for _ in 0..<200 where source.library.lastSync == nil {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertNil(mac.request)
+    XCTAssertNil(phone.request)
+    XCTAssertNotNil(source.library.lastSync)
+    XCTAssertEqual(destination.songs.first?.lyrics, expected)
+    phone.stop()
+    phone.forget()
+    XCTAssertNil(phoneTrust)
   }
 }

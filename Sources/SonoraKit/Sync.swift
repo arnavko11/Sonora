@@ -1,14 +1,42 @@
-import CryptoKit
 import Network
 import SonoraCore
 import SwiftUI
+
+struct PairingRequest: Identifiable {
+  let id = UUID()
+  let name: String
+  let comparison: String
+}
+
+struct TrustedDevice: Codable {
+  let name: String
+  let credential: Data
+
+  static func load() -> TrustedDevice? {
+    guard let text = Vault.read("trusted-device-v2"),
+      let device = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
+      device.credential.count == 32 else { return nil }
+    return device
+  }
+
+  static func save(_ device: TrustedDevice?) throws {
+    let data = try JSONEncoder().encode(device)
+    try Vault.save(String(decoding: data, as: UTF8.self), "trusted-device-v2")
+  }
+}
 
 @Observable @MainActor final class Sync {
   static let service = "_sonora._tcp"
   let store: Store
   var status = "Disconnected"
   var peer = ""
-  var code = Vault.read("pairing") ?? ""
+  private(set) var request: PairingRequest?
+  private(set) var confirming = false
+  private(set) var trusted: TrustedDevice?
+  var connecting: Bool { wire != nil && peer.isEmpty }
+  private var localApproval: CheckedContinuation<Void, Error>?
+  private var approved = false
+  private var autoJoin = true
   var nearby: [NWEndpoint] = []
   var pending: Set<String> = []
   var busy = false
@@ -20,17 +48,93 @@ import SwiftUI
   private var attempts = 0
   private var endpoint: NWEndpoint?
   private let network = DispatchQueue(label: "sonora.network")
-  private let remember: (String, String) throws -> Void
+  private let lyricsProvider: LyricsProvider?
+  private let remember: (TrustedDevice?) throws -> Void
   init(
-    _ store: Store,
-    remember: @escaping (String, String) throws -> Void = { key, name in
-      try Vault.save(key, "pairing")
-      UserDefaults.standard.set(name, forKey: "mac")
-    }
+    _ store: Store, trusted: TrustedDevice? = TrustedDevice.load(),
+    lyricsProvider: LyricsProvider? = nil,
+    remember: @escaping (TrustedDevice?) throws -> Void = TrustedDevice.save
   ) {
     self.store = store
+    self.lyricsProvider = lyricsProvider
+    self.trusted = trusted
     self.remember = remember
   }
+
+  func forget() {
+    do { try remember(nil) } catch {
+      status = "Couldn’t forget device. Check Keychain access."
+      return
+    }
+    let restart = enabled
+    trusted = nil
+    stop()
+    if restart { start() }
+  }
+
+  private func clearRequest() {
+    request = nil
+    confirming = false
+    approved = false
+    localApproval?.resume(throwing: Problem.disconnected)
+    localApproval = nil
+  }
+
+  func confirm(_ id: UUID) {
+    guard let channel = wire, request?.id == id, !confirming else { return }
+    confirming = true
+    status = "Waiting for the other device…"
+    Task {
+      do {
+        try await channel.send(.approved)
+        guard wire === channel, request?.id == id else { return }
+        approved = true
+        localApproval?.resume()
+        localApproval = nil
+      } catch { fail(channel, error) }
+    }
+  }
+
+  func decline(_ id: UUID) {
+    guard request?.id == id, let channel = wire else { return }
+    fail(channel, Problem.disconnected)
+    status = "Pairing cancelled"
+  }
+
+  private func handshake(_ channel: Wire, server: Bool) async throws -> String {
+    let pairing = try await channel.authenticate(trust: trusted?.credential, server: server)
+    #if os(macOS)
+      let localName = server ? Host.current().localizedName ?? "Mac" : "iPhone"
+    #else
+      let localName = server ? "Mac" : UIDevice.current.name
+    #endif
+    try await channel.send(.hello(localName))
+    guard case .hello(let name) = try await channel.next(), !name.isEmpty,
+      name.utf8.count <= 256, wire === channel else { throw Problem.mismatch }
+    if let pairing {
+      request = PairingRequest(name: name, comparison: pairing.comparison)
+      status = "Confirm on both devices"
+      guard case .approved = try await channel.next(), wire === channel else {
+        throw Problem.mismatch
+      }
+      if !approved {
+        try await withCheckedThrowingContinuation { localApproval = $0 }
+      }
+      guard wire === channel, approved else { throw Problem.disconnected }
+    }
+    // Both approvals must arrive before either peer enters the sync protocol.
+    try await channel.send(.ready)
+    guard case .ready = try await channel.next(), wire === channel else { throw Problem.mismatch }
+    if let pairing {
+      let device = TrustedDevice(name: endpoint.map(Self.name) ?? name,
+                                 credential: pairing.credential)
+      try remember(device)
+      trusted = device
+      clearRequest()
+    }
+    return name
+  }
+
   func parameters() -> NWParameters {
     let tcp = NWProtocolTCP.Options()
     tcp.enableKeepalive = true
@@ -40,13 +144,9 @@ import SwiftUI
     if store.library.selection.wifiOnly { p.requiredInterfaceType = .wifi }
     return p
   }
-  func rotate() {
-    stop()
-    code = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
-    start()
-  }
   func stop() {
     enabled = false
+    clearRequest()
     retry?.cancel()
     browser?.cancel()
     listener?.cancel()
@@ -64,14 +164,10 @@ import SwiftUI
     guard !enabled else { return }
     attempts = 0
     enabled = true
+    autoJoin = true
     status = "Waiting for a device"
     #if os(macOS)
-      if code.isEmpty {
-        rotate()
-        return
-      }
       do {
-        try Vault.save(code, "pairing")
         let server = try NWListener(using: parameters())
         listener = server
         server.service = NWListener.Service(
@@ -103,7 +199,7 @@ import SwiftUI
       search.browseResultsChangedHandler = { results, _ in
         Task { @MainActor in
           self.nearby = results.map(\.endpoint)
-          if self.wire == nil, let saved = UserDefaults.standard.string(forKey: "mac"),
+          if self.wire == nil, self.autoJoin, let saved = self.trusted?.name,
             let match = self.nearby.first(where: { Self.name($0) == saved })
           {
             self.join(match)
@@ -118,13 +214,14 @@ import SwiftUI
     return endpoint.debugDescription
   }
   func join(_ endpoint: NWEndpoint, using transport: NWParameters? = nil) {
+    guard enabled, wire == nil else { return }
+    retry?.cancel()
     self.endpoint = endpoint
     connect(NWConnection(to: endpoint, using: transport ?? parameters()), server: false)
   }
   func connect(_ connection: NWConnection, server: Bool) {
-    guard enabled, wire == nil, let secret = Data(base64Encoded: code), secret.count == 32 else {
+    guard enabled, wire == nil else {
       connection.cancel()
-      if wire == nil { status = "Paste the Mac pairing key first" }
       return
     }
     let channel = Wire(connection)
@@ -132,7 +229,7 @@ import SwiftUI
     status = "Authenticating…"
     connection.stateUpdateHandler = { [weak self, weak channel] state in
       Task { @MainActor in
-        guard let self, let channel else { return }
+        guard let self, let channel, self.wire === channel else { return }
         switch state {
         case .waiting(let error): self.status = error.localizedDescription
         case .failed, .cancelled: self.fail(channel, Problem.disconnected)
@@ -143,15 +240,20 @@ import SwiftUI
     connection.start(queue: network)
     Task {
       try? await Task.sleep(for: .seconds(15))
-      if wire === channel && peer.isEmpty { fail(channel, Problem.disconnected) }
+      if wire === channel && request != nil { try? await Task.sleep(for: .seconds(60)) }
+      if wire === channel && peer.isEmpty {
+        let pairing = request != nil
+        fail(channel, Problem.disconnected)
+        if pairing { status = "Pairing timed out. Try again." }
+      }
     }
     Task {
       do {
-        try await channel.authenticate(key: secret, server: server)
+        let name = try await handshake(channel, server: server)
+        guard wire === channel else { return }
+        peer = name
+        autoJoin = true
         if server {
-          guard case .hello(let name) = try await channel.next() else { throw Problem.mismatch }
-          try await channel.send(.ready)
-          peer = name
           status = "Connected"
           if store.library.selection.auto { await transmit() }
           // Keep a receive outstanding even when idle so a closed peer frees the listener.
@@ -160,10 +262,6 @@ import SwiftUI
             await sendLibrary(channel)
           }
         } else {
-          try await channel.send(.hello("iPhone"))
-          guard case .ready = try await channel.next(), let endpoint else { throw Problem.mismatch }
-          try remember(secret.base64EncodedString(), Self.name(endpoint))
-          peer = Self.name(endpoint)
           status = "Ready • Start sync on Mac"
           while wire === channel {
             guard case .begin = try await channel.next() else { throw Problem.invalid }
@@ -179,12 +277,16 @@ import SwiftUI
   }
   func fail(_ channel: Wire, _ error: Error) {
     guard wire === channel else { return }
+    let pairing = request != nil
+    if pairing { autoJoin = false }
+    clearRequest()
     wire = nil
     channel.connection.cancel()
     peer = ""
     busy = false
     status = error.localizedDescription
-    if let endpoint, enabled, attempts < 3 {
+    if pairing { status = "Pairing ended. Select the Mac to try again." }
+    if let endpoint, enabled, autoJoin, trusted != nil, attempts < 3 {
       attempts += 1
       retry = Task {
         do { try await Task.sleep(for: .seconds(3 * attempts)) } catch { return }
@@ -202,8 +304,25 @@ import SwiftUI
     let manifest = db.selection.manifest(db)
     do {
       try await channel.send(.manifest(manifest))
+      // Overlap at most three lookups with file transfer, preserving manifest order.
+      var lookups: [String: Task<Void, Never>] = [:]
+      var next = 0
+      var withLyrics = 0
       for (index, id) in manifest.ids.enumerated() {
-        guard let song = db.songs[id] else { throw Problem.invalid }
+        while next < min(index + 3, manifest.ids.count) {
+          let upcoming = manifest.ids[next]
+          next += 1
+          if let song = store.library.songs[upcoming], song.lyrics == nil {
+            lookups[upcoming] = store.lookup(song, provider: lyricsProvider)
+          }
+        }
+        if let lookup = lookups.removeValue(forKey: id) {
+          status = "Checking lyrics • \(index + 1) of \(manifest.ids.count)"
+          await lookup.value
+        }
+        guard wire === channel else { return }
+        guard let song = store.library.songs[id] else { throw Problem.invalid }
+        if song.lyrics != nil { withLyrics += 1 }
         try await channel.send(.song(song))
         guard case .offset(let offset) = try await channel.next(), (0...song.bytes).contains(offset)
         else { throw Problem.invalid }
@@ -224,7 +343,7 @@ import SwiftUI
       try await channel.send(.finish)
       guard case .verified = try await channel.next() else { throw Problem.mismatch }
       store.update { $0.lastSync = Date() }
-      status = "Synced \(manifest.ids.count) songs"
+      status = "Synced \(manifest.ids.count) songs • \(withLyrics) with lyrics"
       busy = false
     } catch { fail(channel, error) }
   }

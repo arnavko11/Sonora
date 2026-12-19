@@ -95,14 +95,27 @@ public struct LicensedProvider: LyricsProvider {
   }
 }
 
-/// Display-only results. Never add public lookup results to the synced library.
 public struct PublicLyricsProvider: LyricsProvider {
   public init() {}
 
-  struct Result: Decodable {
+  struct Result {
     let trackName, artistName: String
     let duration: Double
     let syncedLyrics, plainLyrics: String?
+
+    init?(_ row: Any) {
+      guard let fields = row as? [String: Any],
+        let title = (fields["trackName"] ?? fields["name"]) as? String,
+        let artist = fields["artistName"] as? String,
+        let seconds = (fields["duration"] as? Double) ?? (fields["duration"] as? String).flatMap(Double.init),
+        seconds.isFinite, seconds > 0
+      else { return nil }
+      trackName = title
+      artistName = artist
+      duration = seconds
+      syncedLyrics = fields["syncedLyrics"] as? String
+      plainLyrics = fields["plainLyrics"] as? String
+    }
   }
 
   static func key(_ text: String) -> String {
@@ -124,12 +137,14 @@ public struct PublicLyricsProvider: LyricsProvider {
   }
 
   static func parse(_ data: Data, song: Song) throws -> Lyrics {
-    let results = try JSONDecoder().decode([Result].self, from: data)
+    // A null duration or incomplete record must not discard all the other matches.
+    guard let response = try? JSONSerialization.jsonObject(with: data) else { throw Problem.missing }
+    let results = ((response as? [Any]) ?? [response]).compactMap(Result.init)
     let target = key(title(song.title))
     let artist = key(primary(song.artist))
     guard !target.isEmpty, !artist.isEmpty else { throw Problem.missing }
     let matches = results.filter {
-      abs($0.duration - song.duration) <= 4 && key(title($0.trackName)) == target
+      abs($0.duration - song.duration) <= 8 && key(title($0.trackName)) == target
         && key(primary($0.artistName)) == artist
     }.sorted { abs($0.duration - song.duration) < abs($1.duration - song.duration) }
     var fallback: Lyrics?
@@ -147,7 +162,10 @@ public struct PublicLyricsProvider: LyricsProvider {
       var lyrics = Lyrics(source: "LRCLIB", lines: lines)
       if !lines.isEmpty {
         try lyrics.validate(duration: song.duration)
-        if lyrics.lines.first?.seconds != nil { return lyrics }
+        if lyrics.lines.first?.seconds != nil && abs(result.duration - song.duration) <= 4 {
+          return lyrics
+        }
+        lyrics.lines = lyrics.lines.map { Line($0.text) }
       }
       if fallback == nil {
         let plain = (result.plainLyrics ?? "").components(separatedBy: .newlines)
@@ -168,9 +186,24 @@ public struct PublicLyricsProvider: LyricsProvider {
   }()
 
   public func fetch(_ song: Song) async throws -> Lyrics {
-    let data = try await LicensedProvider(endpoint: "", token: "", session: Self.session)
-      .request("https://lrclib.net/api/search",
-               query: ["track_name": Self.title(song.title), "artist_name": Self.primary(song.artist)])
-    return try Self.parse(data, song: song)
+    let client = LicensedProvider(endpoint: "", token: "", session: Self.session)
+    let artist = Self.primary(song.artist)
+    let title = Self.title(song.title)
+    let search = ["track_name": title, "artist_name": artist]
+    var requests = [("search", search)]
+    if song.album != "Unknown Album", !song.album.isEmpty, song.duration.isFinite {
+      var exact = ["track_name": song.title, "artist_name": song.artist]
+      exact["album_name"] = song.album
+      exact["duration"] = String(format: "%.0f", song.duration)
+      requests.append(("get-cached", exact))
+    }
+    requests.append(("search", ["q": artist + " " + title]))
+    for (route, query) in requests {
+      do {
+        let data = try await client.request("https://lrclib.net/api/" + route, query: query)
+        return try Self.parse(data, song: song)
+      } catch Problem.missing { continue }
+    }
+    throw Problem.missing
   }
 }
