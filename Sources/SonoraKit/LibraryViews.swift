@@ -222,7 +222,16 @@ struct Songs: View {
           ForEach(["Newest", "Title", "Artist", "Most played"], id: \.self) { Text($0) }
         }
       }
-      if tracks.isEmpty { ContentUnavailableView("No songs", systemImage: "music.note") }
+      #if os(iOS)
+        if let listID, let list = model.store.library.lists.first(where: { $0.id == listID }) {
+          PhonePlaylistHeader(list: list, tracks: tracks)
+            .listRowSeparator(.hidden)
+        } else if tracks.isEmpty {
+          ContentUnavailableView("No songs", systemImage: "music.note")
+        }
+      #else
+        if tracks.isEmpty { ContentUnavailableView("No songs", systemImage: "music.note") }
+      #endif
       ForEach(tracks) { song in
         HStack {
           Button {

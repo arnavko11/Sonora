@@ -16,6 +16,11 @@ import UniformTypeIdentifiers
           song.duration = 180
           song.album = "Midnight Drive"
           preview.store.library.insert(song)
+          if ProcessInfo.processInfo.arguments.contains("--preview-populated") {
+            var list = Playlist("Late Night")
+            list.add(song.id)
+            preview.store.library.lists = [list, Playlist("Sunday Morning")]
+          }
           preview.expanded = ProcessInfo.processInfo.arguments.contains("--preview-expanded")
           preview.player.queue = Queue()
           preview.player.queue.ids = [song.id]
@@ -121,7 +126,11 @@ struct Shell: View {
   @Bindable var model: Model
   #if os(iOS)
     @Namespace private var playerZoom
-    @State private var tab = 0
+    #if targetEnvironment(simulator)
+      @State private var tab = ProcessInfo.processInfo.arguments.contains("--preview-playlists") ? 2 : 0
+    #else
+      @State private var tab = 0
+    #endif
   #endif
   @AppStorage("network") var network = false
   @Environment(\.scenePhase) var phase
@@ -266,7 +275,7 @@ struct Shell: View {
             .safeAreaInset(edge: .bottom) { legacyMini(1) }
         }
         Tab("Playlists", systemImage: "music.note.list", value: 2) {
-          NavigationStack { Page(route: .playlists) }
+          NavigationStack { PhonePlaylists() }
             .safeAreaInset(edge: .bottom) { legacyMini(2) }
         }
         Tab(value: 3, role: .search) {

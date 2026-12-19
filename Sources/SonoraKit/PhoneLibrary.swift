@@ -63,11 +63,9 @@ struct PhoneLibrary: View {
       }.padding(.horizontal, 20)
     }
     .buttonStyle(.plain)
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationTitle("Library")
+    .navigationBarTitleDisplayMode(.large)
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Text("Library").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-      }
       ToolbarItemGroup(placement: .topBarTrailing) {
         Button("Import from Files", systemImage: "text.badge.plus") { model.picker = true }
         Button("Change grid size", systemImage: "square.grid.2x2") {
@@ -89,7 +87,6 @@ struct PhoneLibrary: View {
         Spacer()
         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
       }.frame(minHeight: 52).contentShape(Rectangle())
-        .overlay(alignment: .bottom) { Divider().padding(.leading, 40) }
     }
   }
 }
