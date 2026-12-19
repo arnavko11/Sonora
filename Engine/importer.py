@@ -7,7 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
+import time
 import unicodedata
 
 OUTPUT = sys.stdout
@@ -92,22 +95,96 @@ def matches(song, data):
 
 
 def candidates(song, downloader):
-    try:
-        first = downloader.search(song)
-    except LookupError:
-        first = None
-    if first:
-        yield first
-    # Only request alternatives when the top result failed verification or download.
     provider = downloader.audio_providers[0]
-    seen = {first}
-    for result in provider.get_results(f"{song.artist} {base_title(song.name)}",
-                                       filter="songs", limit=10):
-        if result.verified and result.url not in seen:
-            seen.add(result.url)
-            yield result.url
-            if len(seen) >= 4:
-                break
+    seen = set()
+    # Verified catalog rows carry structured credits that generic upload pages often omit.
+    results = provider.get_results(f"{song.artist} {base_title(song.name)}",
+                                   filter="songs", limit=25)
+    # Stabilize ties when the provider shuffles the same search results.
+    def priority(result):
+        return (normalize(getattr(result, "album", None)) != normalize(getattr(song, "album_name", None)),
+                normalize(result.name) != normalize(song.name),
+                abs((result.duration or 0) - song.duration), result.url)
+
+    for result in sorted(results, key=priority):
+        if not result.verified or result.url in seen:
+            continue
+        row = dict(track=result.name, artists=result.artists, artist=result.author,
+                   duration=result.duration)
+        if not matches(song, row):
+            continue
+        seen.add(result.url)
+        yield result.url, row
+        if len(seen) >= 4:
+            break
+
+    # Let spotDL try its other strategies (including ISRC) only after the ranked list.
+    try:
+        alternative = downloader.search(song)
+    except LookupError:
+        return
+    if alternative and alternative not in seen:
+        yield alternative, None
+
+
+def verified_audio(song, data, row):
+    if matches(song, data):
+        return True
+    if not row or not data:
+        return False
+    # Fill gaps only for this exact verified URL. Keep explicit conflicting tags.
+    enriched = dict(data)
+    if not data.get("artist") and not data.get("artists"):
+        enriched["artists"] = row["artists"] or [row["artist"]]
+    if not data.get("duration"):
+        enriched["duration"] = row["duration"]
+    if not data.get("track") and not data.get("title"):
+        enriched["track"] = row["track"]
+    return matches(song, enriched)
+
+
+def valid_audio(path, song):
+    from mutagen import MutagenError
+    from mutagen.mp3 import MP3
+
+    try:
+        duration = MP3(path).info.length
+        return duration > 0 and abs(duration - song.duration) <= 4
+    except (OSError, MutagenError):
+        return False
+
+
+def save_verified(song, data):
+    """Reuse the verified format in an isolated directory if spotDL returns no file."""
+    from imageio_ffmpeg import get_ffmpeg_exe
+    from spotdl.utils.metadata import embed_metadata
+    from yt_dlp import YoutubeDL
+
+    if not re.fullmatch(r"[A-Za-z0-9]{22}", song.song_id or ""):
+        raise ValueError("Invalid track id")
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        root = Path(folder)
+        options = dict(quiet=True, noprogress=True, no_warnings=True, noplaylist=True, retries=2,
+                       socket_timeout=15, format="bestaudio/best",
+                       outtmpl=str(root / "audio.%(ext)s"))
+        with YoutubeDL(options) as ydl:
+            info = ydl.process_ie_result(dict(data), download=True)
+        source = Path(info["requested_downloads"][0]["filepath"])
+        if not source.is_file() or source.resolve().parent != root:
+            raise ValueError("Invalid audio source")
+        output = root / "converted.mp3"
+        subprocess.run([get_ffmpeg_exe(), "-nostdin", "-loglevel", "error",
+                        "-i", str(source), "-map", "0:a:0", "-vn", "-c:a", "libmp3lame",
+                        "-q:a", "2", str(output)], check=True, timeout=180)
+        if not valid_audio(output, song):
+            raise ValueError("Incomplete audio")
+        tags = replace(song, publisher=song.publisher or "", date=song.date or "",
+                       isrc=song.isrc or "")
+        try:
+            embed_metadata(output, tags)
+        except Exception:
+            embed_metadata(output, tags, skip_album_art=True)
+        return output.replace(Path.cwd() / (song.song_id + ".mp3"))
 
 
 def recover_tags(song):
@@ -129,17 +206,17 @@ def recover_tags(song):
     return file
 
 
-def import_track(song, client):
+def attempt_track(song, client):
     downloader = client.downloader
     provider = downloader.audio_providers[0]
     reason = None
-    for url in candidates(song, downloader):
+    for url, row in candidates(song, downloader):
         try:
             data = provider.get_download_metadata(url, download=False)
         except Exception:
             reason = reason or "Couldn’t read source metadata"
             continue
-        if not matches(song, data):
+        if not verified_audio(song, data, row):
             continue
         song.download_url = url
         before = len(downloader.errors)
@@ -158,21 +235,55 @@ def import_track(song, client):
             if not path:
                 reason = "Couldn’t save audio tags"
                 break
+        if "no space left" in errors:
+            reason = "Not enough disk space"
+            break
+        if not path and data.get("formats"):
+            try:
+                path = save_verified(song, data)
+            except (subprocess.SubprocessError, ValueError):
+                reason = "Incomplete or invalid audio"
+                continue
+            except Exception:
+                reason = "Source audio unavailable after retry"
+                continue
         if path:
             file = Path(path)
             if (file.is_file() and file.resolve().parent == Path.cwd()
                     and re.fullmatch(r"[A-Za-z0-9]+\.mp3", file.name) and file.stat().st_size):
-                emit("file", path=file.name, source=song.url, name=song.name)
-                return
+                if not valid_audio(file, song):
+                    reason = "Audio duration does not match"
+                    continue
+                return file, None
             reason = "Invalid audio output"
-            break
-        if "no space left" in errors:
-            reason = "Not enough disk space"
             break
         if "ffmpeg" in errors or "convert" in errors:
             reason = "Audio conversion failed"
             break
         reason = "Verified source failed to download"
+    return None, reason
+
+
+def import_track(song, client):
+    # One fresh search after a transient failure. Never retry disk or access failures.
+    for attempt in range(2):
+        try:
+            path, reason = attempt_track(song, client)
+        except Exception as exc:
+            code = failure_code(exc)
+            if code in ("access", "limited", "dependencies"):
+                reason = {"access": "Source unavailable", "limited": "Rate limited",
+                          "dependencies": "Missing dependency"}[code]
+                break
+            path, reason = None, "Source lookup failed"
+        if path:
+            emit("file", path=path.name, source=song.url, name=song.name)
+            return
+        if reason in ("Not enough disk space", "Audio conversion failed", "Couldn’t save audio tags"):
+            break
+        if not attempt:
+            song.download_url = None
+            time.sleep(1)
     if reason:
         emit("failed", name=song.name, reason=reason)
     else:
@@ -195,12 +306,23 @@ def run(link, client):
     songs = metadata(link)
     first = songs[0]
     emit("start", name=first.list_name or first.name, total=len(songs), cover=first.cover_url)
+    manifest = Path("existing.json")
+    existing = set(json.loads(manifest.read_text())) if manifest.exists() else set()
     for song in songs:
+        if getattr(song, "url", None) in existing:
+            emit("existing", name=song.name, source=song.url)
+            continue
         emit("current", name=song.name)
         try:
             # Keep full metadata for matching and tags. Single links are already complete.
             if song.list_url:
-                song = reinit_song(song)
+                try:
+                    song = reinit_song(song)
+                except Exception as exc:
+                    if failure_code(exc) in ("access", "limited", "dependencies"):
+                        raise
+                    time.sleep(1)
+                    song = reinit_song(song)
             import_track(song, client)
         except Exception as exc:
             emit("failed", name=song.name, reason=type(exc).__name__)

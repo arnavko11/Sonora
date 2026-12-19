@@ -108,6 +108,20 @@
         try FileManager.default.createDirectory(
           at: folder, withIntermediateDirectories: true,
           attributes: [.posixPermissions: 0o700])
+        // A retry only needs missing tracks. Keep the mapping local to this import.
+        var existing: [String: String] = [:]
+        if input.contains("/playlist/") {
+          let source = String(input.prefix { $0 != "?" })
+          if let playlist = store.library.lists.first(where: { $0.source == source }) {
+            for id in playlist.ids {
+              if let song = store.library.songs[id], let url = song.spotify,
+                Media.size(store.file(song)) == song.bytes {
+                existing[url] = id
+              }
+            }
+          }
+          try JSONEncoder().encode(Array(existing.keys)).write(to: folder.appending(path: "existing.json"))
+        }
         let task = Process()
         process = task
         let candidates = [
@@ -164,6 +178,16 @@
               }
             }
           case "current": current = name
+          case "existing":
+            guard let url = event.source, let id = existing[url],
+              let song = store.library.songs[id], Media.size(store.file(song)) == song.bytes
+            else {
+              issues.append(name + " • Local copy missing")
+              continue
+            }
+            importedIDs.append(id)
+            complete += 1
+            completedTitles.append(name + " • Already in playlist")
           case "file":
             guard let file = event.path,
               file.range(of: #"^[A-Za-z0-9]+\.mp3$"#, options: .regularExpression) != nil

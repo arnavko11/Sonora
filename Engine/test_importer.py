@@ -13,6 +13,11 @@ import importer
 
 
 class ImportTests(unittest.TestCase):
+    def setUp(self):
+        sleeper = patch.object(importer.time, "sleep")
+        sleeper.start()
+        self.addCleanup(sleeper.stop)
+
     def test_failure_codes(self):
         for status, code in [(401, "access"), (403, "access"), (404, "access"), (429, "limited")]:
             error = Exception("private provider details")
@@ -106,11 +111,13 @@ class ImportTests(unittest.TestCase):
         self.assertFalse(importer.matches(song, dict(data, artist="Nova & Stranger")))
         self.assertFalse(importer.matches(song, dict(data, track="Echo (Remix) (ft. Other)")))
 
-    def test_alternate_verified_sources(self):
+    @patch.object(importer, "valid_audio", return_value=True)
+    def test_alternate_verified_sources(self, validate):
         song = SimpleNamespace(name="Echo", artist="Nova", duration=100, url="source")
         provider = unittest.mock.Mock()
         provider.get_results.return_value = [
-            SimpleNamespace(verified=verified, url=url)
+            SimpleNamespace(verified=verified, url=url, name="Echo", artists=("Nova",),
+                            author="Nova", duration=102 if url=="correct" else 100)
             for verified, url in [(True, "first"), (False, "unverified"),
                                   (True, "wrong"), (True, "correct")]]
         provider.get_download_metadata.side_effect = [
@@ -166,6 +173,39 @@ class ImportTests(unittest.TestCase):
             tags = metadata.embed_metadata.call_args.args[1]
             self.assertEqual((tags.publisher, tags.date, tags.isrc), ("", "", ""))
             self.assertIsNone(song.publisher)
+
+    def test_retry_recovers_temporary_failure(self):
+        song = SimpleNamespace(name="Echo", url="track")
+        with patch.object(importer, "attempt_track", side_effect=[
+                ConnectionError(), (Path("track.mp3"), None)]) as attempt, patch.object(
+                    importer, "emit") as emit:
+            importer.import_track(song, object())
+            self.assertEqual(attempt.call_count, 2)
+            emit.assert_called_once_with("file", path="track.mp3", source="track", name="Echo")
+
+    def test_existing_track_skips_network_and_preserves_position(self):
+        song = SimpleNamespace(name="Echo", url="source", list_name="Mix", cover_url=None)
+        with patch.dict(sys.modules, {"spotdl.utils.search": unittest.mock.Mock()}), \
+             patch.object(importer, "metadata", return_value=[song]), \
+             patch.object(Path, "exists", return_value=True), \
+             patch.object(Path, "read_text", return_value='["source"]'), \
+             patch.object(importer, "import_track") as download, patch.object(importer, "emit") as emit:
+            importer.run("playlist", object())
+            download.assert_not_called()
+            self.assertEqual([c.args[0] for c in emit.call_args_list], ["start", "existing", "done"])
+
+    def test_alternates_are_stable_and_ignore_unrelated_results(self):
+        song = SimpleNamespace(name="Echo", artist="Nova", duration=100)
+        downloader = unittest.mock.Mock()
+        downloader.search.side_effect = LookupError()
+        provider = unittest.mock.Mock()
+        downloader.audio_providers = [provider]
+        rows = [SimpleNamespace(name="Echo", artists=[artist], author=artist, verified=True,
+                                url=str(i), duration=100)
+                for i, artist in enumerate(["Other"] * 8 + ["Nova", "Nova"])]
+        for results in (rows, rows[::-1]):
+            provider.get_results.return_value = results
+            self.assertEqual([url for url, _ in importer.candidates(song, downloader)], ["8", "9"])
 
     def test_worker_cancellation(self):
         with tempfile.TemporaryDirectory() as root, subprocess.Popen(

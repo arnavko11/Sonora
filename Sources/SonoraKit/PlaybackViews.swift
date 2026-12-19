@@ -19,16 +19,17 @@ func clock(_ time: Double) -> String { String(format: "%d:%02d", Int(time) / 60,
 struct Transport: View {
   @Environment(Model.self) var model
   var small = false
+  var scale: CGFloat = 1
   var body: some View {
     let player = model.player
-    HStack(spacing: small ? 16 : 32) {
+    HStack(spacing: small ? 16 : 32 * scale) {
       if !small { Button("Previous", systemImage: "backward.fill") { player.step(-1) } }
       Button(
         player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill"
       ) { player.toggle() }
-      .font(small ? .title3 : .largeTitle).frame(width: small ? 24 : 48)
+      .font(small ? .title3 : .system(size: 30 * scale)).frame(width: small ? 24 : 48 * scale)
       Button("Next", systemImage: "forward.fill") { player.step(1) }
-    }.labelStyle(.iconOnly).font(small ? .body : .title2).buttonStyle(.plain)
+    }.labelStyle(.iconOnly).font(small ? .body : .system(size: 22 * scale)).buttonStyle(.plain)
   }
 }
 struct Mini: View {
@@ -67,20 +68,32 @@ struct Mini: View {
 }
 struct NowPlaying: View {
   @Environment(Model.self) var model
-  #if os(macOS)
-    private let layout = AnyLayout(HStackLayout(spacing: 52))
-    private let contentWidth: CGFloat = 1080
-    private let contentHeight: CGFloat = 640
-    private let titleFont = Font.largeTitle.bold()
-  #else
-    private let layout = AnyLayout(VStackLayout(spacing: 16))
-    private let contentWidth: CGFloat = 560
-    private let contentHeight: CGFloat = .infinity
-    private let titleFont = Font.title2.bold()
-  #endif
   @State var panel = 0
   var body: some View {
+    #if os(macOS)
+      GeometryReader { geometry in
+        let size = geometry.size
+        let inset = min(size.width * 0.045, size.height * 0.07)
+        let gap = size.width * 0.05
+        let width = size.width - 2 * inset - gap
+        let scale = min(1.7, max(1, min(size.width / 1120, size.height / 700)))
+        content(layout: AnyLayout(HStackLayout(spacing: gap)),
+                controlWidth: width * 0.45, scale: scale, inset: inset)
+      }
+    #else
+      content(layout: AnyLayout(VStackLayout(spacing: 16)),
+              controlWidth: 480, scale: 1, inset: 24)
+    #endif
+  }
+
+  @ViewBuilder private func content(layout: AnyLayout, controlWidth: CGFloat, scale: CGFloat,
+                       inset: CGFloat) -> some View {
     @Bindable var player = model.player
+    #if os(macOS)
+      let titleFont = Font.system(size: 29 * scale, weight: .bold)
+    #else
+      let titleFont = Font.title2.bold()
+    #endif
     VStack(spacing: 16) {
       HStack(spacing: 14) {
         Button("Close", systemImage: "chevron.down") { model.expanded = false }
@@ -116,11 +129,11 @@ struct NowPlaying: View {
               }.scrollContentBackground(.hidden)
             }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
-          VStack(spacing: 18) {
+          VStack(spacing: 18 * scale) {
             HStack {
               VStack(alignment: .leading, spacing: 4) {
                 Text(song.title).font(titleFont).lineLimit(2).minimumScaleFactor(0.8)
-                Text(song.artist).font(.title3).foregroundStyle(.secondary).lineLimit(1)
+                Text(song.artist).font(.system(size: 17 * scale)).foregroundStyle(.secondary).lineLimit(1)
               }
               Spacer()
               Button("Favorite", systemImage: song.favorite ? "heart.fill" : "heart") {
@@ -139,7 +152,7 @@ struct NowPlaying: View {
                 Text(clock(song.duration))
               }.font(.caption.monospacedDigit())
             }
-            Transport().padding(16).glass(40)
+            Transport(scale: scale).padding(16 * scale).glass(50)
             HStack(spacing: 20) {
               Button("Shuffle", systemImage: "shuffle") {
                 if player.queue.index + 1 < player.queue.ids.count {
@@ -163,12 +176,14 @@ struct NowPlaying: View {
               Slider(value: $player.volume).accessibilityLabel("Volume")
               Image(systemName: "speaker.wave.3.fill")
             }
-          }.frame(maxWidth: 480)
+          }.frame(maxWidth: controlWidth)
         }
       }
     }
-    .buttonStyle(.plain).padding(24)
-    .frame(maxWidth: contentWidth, maxHeight: contentHeight)
+    .buttonStyle(.plain).padding(inset)
+    #if os(iOS)
+      .frame(maxWidth: 560)
+    #endif
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background {
       PlayerBackdrop()

@@ -33,6 +33,8 @@ test -f "$app/Contents/Resources/requirements.txt"
       "$app/Contents/Resources/importer.py" --check-runtime \
       </dev/null | grep '"kind": "ready"'
 )
+"$uv" run --no-config --no-project --isolated --managed-python --python 3.12 \
+  --with-requirements "$app/Contents/Resources/requirements.txt" Engine/check_audio.py
 ln -s /Applications "$volume/Applications"
 hdiutil create -ov -volname SONORA -srcfolder "$volume" -format UDZO dist/SONORA.dmg
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
