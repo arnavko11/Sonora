@@ -77,9 +77,9 @@ struct MixPlan: Sendable {
   let start, cue, duration, rate: Double
   let matched: Bool
 
-  static func make(out: MixWindow?, into: MixWindow?, length: Double, nextLength: Double) -> Self {
+  static func make(out: MixWindow?, into: MixWindow?, length: Double, nextLength: Double, earliest: Double = 0) -> Self {
     let limit = min(length, nextLength) / 3
-    let fade = min(3, limit)
+    let fade = min(3, limit, max(0.05, length - earliest))
     let fallback = Self(start: length - fade, cue: 0, duration: fade, rate: 1, matched: false)
     guard let a = out, let b = into, a.bpm > 0, b.bpm > 0,
           a.confidence >= 0.3, b.confidence >= 0.3, a.key > 0, b.key > 0,
@@ -93,7 +93,7 @@ struct MixPlan: Sendable {
     let balanced = abs(log2(a.rms / b.rms)) < 0.75
     let beats = balanced && distance == 0 ? 16 : 8
     let beat = 60 / a.bpm
-    let bars = min(Double(beats / 4), floor(min(10, limit) / (4 * beat)))
+    let bars = min(Double(beats / 4), floor(min(10, limit, a.cue - earliest) / (4 * beat)))
     let duration = bars * 4 * beat
     guard duration >= 1, a.cue <= length + 0.05, a.cue >= length - 2.2,
           b.cue >= 0, b.cue <= 2, b.cue + duration * rate < nextLength / 2,

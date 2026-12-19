@@ -59,15 +59,26 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
     int hop=int(round(sr*.01)), count=n/hop;
     std::vector<double> energy(count), flux(count);
     double sum=0;
+    double low=0, mid=0, previous[3]={};
+    double bassPole=1-exp(-2*M_PI*160/sr), treblePole=1-exp(-2*M_PI*1600/sr);
     for (int i=0; i<count; ++i) {
-        double power=0;
+        double power=0, bands[3]={};
         for (int j=0; j<hop; ++j) {
             float v=x[i*hop+j];
             power+=v*v;
+            low+=bassPole*(v-low);
+            mid+=treblePole*(v-mid);
+            bands[0]+=low*low;
+            bands[1]+=(mid-low)*(mid-low);
+            bands[2]+=(v-mid)*(v-mid);
         }
         sum+=power;
         energy[i]=sqrt(power/hop);
-        if (i) flux[i]=std::max(0.,energy[i]-energy[i-1]);
+        for (int k=0; k<3; ++k) {
+            double level=sqrt(bands[k]/hop);
+            if (i) flux[i]+=std::max(0.,level-previous[k]);
+            previous[k]=level;
+        }
     }
     if (!std::isfinite(sum)) return {};
     out.rms=sqrt(sum/(hop*count));
@@ -77,6 +88,9 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
     // multiples of the same beat and interpolate the peak for fractional BPM.
     double avg=std::accumulate(flux.begin(),flux.end(),0.)/count;
     for (auto &v:flux) v=std::max(0.,v-avg);
+    auto raw=flux;
+    for (int i=1; i<count-1; ++i)
+        flux[i]=raw[i]+.5*(raw[i-1]+raw[i+1]);
     double corr[103]={};
     int lag=32;
     for (int d=31; d<=101; ++d) {

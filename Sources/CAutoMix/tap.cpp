@@ -16,6 +16,7 @@ struct Filter {
     Channel channels[8]{};
     AMGain last{1,1,1,1};
     bool enabled=false;
+    std::atomic<bool> filtered{false};
 };
 static_assert(std::atomic<float>::is_always_lock_free);
 
@@ -67,6 +68,7 @@ void process(MTAudioProcessingTapRef tap, CMItemCount requested, MTAudioProcessi
         channel+=buf.mNumberChannels;
     }
     s.last=end;
+    s.filtered.store(true, std::memory_order_relaxed);
 }
 }
 
@@ -82,6 +84,9 @@ MTAudioProcessingTapRef am_create_tap() {
         return nullptr;
     }
     return tap;
+}
+int32_t am_filtered(MTAudioProcessingTapRef tap) {
+    return state(tap)->filtered.load(std::memory_order_relaxed);
 }
 void am_eq(MTAudioProcessingTapRef tap, AMGain gain) {
     auto &s=*state(tap);

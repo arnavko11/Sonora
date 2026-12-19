@@ -43,8 +43,12 @@ import SonoraCore
         self?.outTap = outTap
         self?.inTap = inTap
       }
-      if plan.start < current.currentTime().seconds + 0.25 {
-        plan = MixPlan.make(out: nil, into: nil, length: length, nextLength: nextLength)
+      // A seek may land inside a planned overlap. Keep complete bars and
+      // the same exit beat while leaving a little time to preroll.
+      let earliest = current.currentTime().seconds + 0.35
+      if plan.start < earliest {
+        plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength,
+                            earliest: earliest)
       }
       let cue = CMTime(seconds: plan.cue, preferredTimescale: 48000)
       guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
@@ -66,6 +70,11 @@ import SonoraCore
     mix.inputParameters = [params]
     item.audioMix = mix
     return tap
+  }
+
+  var renderedEQ: Bool {
+    guard let outTap, let inTap else { return false }
+    return am_filtered(outTap) != 0 && am_filtered(inTap) != 0
   }
 
   func setVolume(_ value: Double) {

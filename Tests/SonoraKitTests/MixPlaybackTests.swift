@@ -81,18 +81,33 @@ final class MixPlaybackTests: XCTestCase {
       }
     }
     XCTAssertTrue(overlap)
-    XCTAssertEqual(mix.plan?.matched, true)
+    XCTAssertEqual(mix.plan?.matched, true, "Unexpected transition: \(String(describing: mix.plan))")
     for _ in 0..<100 where player.queue.index == 0 {
       try await Task.sleep(for: .milliseconds(100))
     }
     XCTAssertEqual(player.song?.id, songs[1].id)
-    XCTAssertGreaterThan(player.position, 3)
+    XCTAssertTrue(mix.renderedEQ)
+    XCTAssertGreaterThan(player.position, 1.5)
     XCTAssertEqual(player.queue.ids, songs.map(\.id))
     for _ in 0..<90 where mix.incoming.rate < 0.99999 {
       try await Task.sleep(for: .milliseconds(100))
     }
     XCTAssertEqual(mix.incoming.rate, 1, accuracy: 0.0001)
     player.step(-1)
+    XCTAssertEqual(player.queue.index, 0)
+    // With less than a bar left, use a plain fade. Scrubbing during
+    // that fade must stop the standby player and restore normal gain.
+    player.seek(16.3)
+    let late = try XCTUnwrap(player.mix)
+    for _ in 0..<40 {
+      try await Task.sleep(for: .milliseconds(50))
+      if late.active && late.incoming.volume > 0 { break }
+    }
+    XCTAssertEqual(late.plan?.matched, false)
+    XCTAssertEqual(late.incoming.rate, 1)
+    player.seek(2)
+    XCTAssertFalse(late.active)
+    XCTAssertEqual(late.incoming.rate, 0)
     XCTAssertEqual(player.queue.index, 0)
     player.autoMix = false
     XCTAssertNil(player.mix)

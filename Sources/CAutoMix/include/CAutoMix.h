@@ -9,7 +9,11 @@ typedef struct {
     double bpm, phase, confidence, rms, cue;
     int32_t camelot; // 1...12 minor, 13...24 major, 0 unknown
 } AMWindow;
+#ifdef __APPLE__
+AMWindow am_analyze(const float * _Nullable mono, int32_t count, double sampleRate, int32_t intro);
+#else
 AMWindow am_analyze(const float *mono, int32_t count, double sampleRate, int32_t intro);
+#endif
 typedef struct {
     float gain, low, mid, high;
 } AMGain;
@@ -24,6 +28,7 @@ AMGain am_gain(float progress, int32_t incoming, int32_t swap);
 extern "C" {
 #endif
 MTAudioProcessingTapRef _Nullable am_create_tap(void) CF_RETURNS_RETAINED;
+int32_t am_filtered(MTAudioProcessingTapRef _Nonnull tap);
 void am_eq(MTAudioProcessingTapRef _Nonnull tap, AMGain gain);
 #ifdef __cplusplus
 }
