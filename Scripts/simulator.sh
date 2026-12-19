@@ -17,6 +17,9 @@ xcrun simctl io "$phone" screenshot dist/Launch.png
 xcrun simctl launch --terminate-running-process "$phone" com.arnavko11.sonora.phone --preview-mini-player
 sleep 5
 xcrun simctl io "$phone" screenshot dist/MiniPlayer.png
+xcrun simctl launch --terminate-running-process "$phone" com.arnavko11.sonora.phone --preview-mini-player --preview-album
+sleep 5
+xcrun simctl io "$phone" screenshot dist/Album.png
 xcrun simctl launch --terminate-running-process "$phone" com.arnavko11.sonora.phone --preview-mini-player --preview-expanded
 sleep 5
 xcrun simctl io "$phone" screenshot dist/NowPlaying.png

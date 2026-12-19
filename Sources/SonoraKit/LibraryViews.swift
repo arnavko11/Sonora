@@ -158,7 +158,8 @@ struct Home: View {
 }
 struct Collections: View {
   #if os(iOS)
-    @State private var album = AlbumPresentation()
+    @Environment(AlbumPresentation.self) private var album
+    @State private var covers = AlbumCovers()
   #endif
   @Environment(Model.self) var model
   let route: Route
@@ -173,7 +174,7 @@ struct Collections: View {
           let tile = VStack(alignment: .leading) {
             Cover(song: items.first, radius: route == .artists ? 500 : 14)
               #if os(iOS)
-                .albumSource(route == .albums ? name : nil, in: album)
+                .albumSource(route == .albums ? name : nil, in: covers)
               #endif
             Text(name).font(.headline).lineLimit(2)
             Text("\(items.count) songs").foregroundStyle(.secondary)
@@ -181,7 +182,7 @@ struct Collections: View {
           Group {
             #if os(iOS)
               if route == .albums {
-                Button { album.open(name) } label: { tile }
+                Button { album.open(name, from: covers) } label: { tile }
               } else {
                 NavigationLink { Songs(items: items).navigationTitle(name) } label: { tile }
               }
@@ -194,9 +195,6 @@ struct Collections: View {
         }
       }.padding(20)
     }
-    #if os(iOS)
-      .modifier(AlbumZoom(album: album))
-    #endif
   }
 }
 struct Actions: View {

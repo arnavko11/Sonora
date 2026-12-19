@@ -2,6 +2,9 @@ import AVFoundation
 import Observation
 import SonoraCore
 import XCTest
+#if os(iOS)
+import SwiftUI
+#endif
 
 @testable import SonoraKit
 
@@ -126,14 +129,26 @@ extension KitTests {
     let album = AlbumPresentation()
     let first = CGRect(x: 10, y: 200, width: 160, height: 160)
     let next = CGRect(x: 180, y: 200, width: 160, height: 160)
-    album.covers = ["a": first, "b": next]
-    album.open("a")
-    album.covers["a"] = first.offsetBy(dx: 0, dy: -40)
+    let recent = AlbumCovers()
+    let albums = AlbumCovers()
+    recent.frames = ["a": first, "b": next]
+    albums.frames = ["a": next]
+    album.open("a", from: recent)
+    recent.frames["a"] = first.offsetBy(dx: 0, dy: -40)
     XCTAssertEqual(album.source, first)
     album.selection = nil
-    album.open("b")
+    album.open("b", from: recent)
     XCTAssertEqual(album.selection, "b")
     XCTAssertEqual(album.source, next)
+    album.selection = nil
+    album.open("a", from: albums)
+    XCTAssertEqual(album.source, next)
+  }
+
+  func testZoomBackgroundExtendsThroughSafeAreas() {
+    let margins = EdgeInsets(top: 62, leading: 12, bottom: 144, trailing: 20)
+    XCTAssertEqual(margins.backgroundOutsets,
+                   EdgeInsets(top: -62, leading: -12, bottom: -144, trailing: -20))
   }
 
   func testAlbumDismissalKeepsScrollAndEdgeSwipesSeparate() {

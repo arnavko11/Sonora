@@ -69,7 +69,16 @@ struct TrackSwipe: ViewModifier {
   }
 }
 
+// Capture the container margins outside the zoom. SwiftUI only extends an
+// ignoresSafeArea background once its transformed edge reaches the screen.
+extension EdgeInsets {
+  var backgroundOutsets: EdgeInsets {
+    EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing)
+  }
+}
+
 struct ArtworkWash: View {
+  let insets: EdgeInsets
   let song: Song
   var body: some View {
     GeometryReader { proxy in
@@ -86,11 +95,12 @@ struct ArtworkWash: View {
         .overlay(LinearGradient(colors: [.black.opacity(0.60), .black.opacity(0.84)],
                                 startPoint: .top, endPoint: .bottom))
         .clipped()
-    }.background(.black).ignoresSafeArea().allowsHitTesting(false)
+    }.background(.black).padding(insets.backgroundOutsets).allowsHitTesting(false)
   }
 }
 
 struct PhonePlayer: View {
+  let insets: EdgeInsets
   @Environment(Model.self) private var model
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.2, bounce: 0.04)))
@@ -136,7 +146,7 @@ struct PhonePlayer: View {
           .frame(width: width).frame(minHeight: height)
           .frame(maxWidth: .infinity)
         }.scrollBounceBehavior(.basedOnSize)
-          .background { ArtworkWash(song: song) }
+          .background { ArtworkWash(insets: insets, song: song) }
           .scrollPosition($scroll)
       } else {
         Color.black.onAppear { model.expanded = false }

@@ -161,18 +161,22 @@ struct Shell: View {
         .accessibilityHidden(model.expanded)
         .overlay {
           // Keep the artwork, controls and route picker laid out between swipes.
-          PhonePlayer()
-            .environment(\.colorScheme, .dark)
-            .accessibilityAction(.escape) { model.expanded = false }
-            // Only animate the shell. Content and gesture state must be current
-            // on the first frame, even if a tap reverses an in-flight dismissal.
-            .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04)) { view in
-              view.scaleEffect(model.expanded || reduceMotion ? 1 : 0.32,
-                               anchor: UnitPoint(x: 0.5, y: 0.91))
-                .opacity(model.expanded ? 1 : 0)
-            }
-            .allowsHitTesting(model.expanded)
-            .accessibilityHidden(!model.expanded)
+          GeometryReader { viewport in
+            PhonePlayer(insets: viewport.safeAreaInsets)
+              .environment(\.colorScheme, .dark)
+              .accessibilityAction(.escape) { model.expanded = false }
+              // Only animate the shell. Content and gesture state must be current
+              // on the first frame, even if a tap reverses an in-flight dismissal.
+              .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04)) { view in
+                view.scaleEffect(model.expanded || reduceMotion ? 1 : 0.32,
+                                 anchor: UnitPoint(x: 0.5, y: 0.91))
+              }
+              .animation(model.expanded || reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04)) { view in
+                view.opacity(model.expanded ? 1 : 0)
+              }
+          }
+          .allowsHitTesting(model.expanded)
+          .accessibilityHidden(!model.expanded)
         }
       #else
         .allowsHitTesting(!model.expanded)
@@ -282,6 +286,7 @@ struct Shell: View {
       TabView(selection: $tab) {
         Tab("Library", systemImage: "square.stack.fill", value: 0) {
           NavigationStack { PhoneLibrary() }
+            .modifier(AlbumZoom())
             .safeAreaInset(edge: .bottom) { legacyMini(0) }
         }
         Tab("Listen Now", systemImage: "play.circle.fill", value: 1) {

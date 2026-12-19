@@ -5,7 +5,8 @@ import SonoraCore
 struct PhoneLibrary: View {
   @Environment(Model.self) private var model
   @State private var compact = false
-  @State private var album = AlbumPresentation()
+  @Environment(AlbumPresentation.self) private var album
+  @State private var covers = AlbumCovers()
 
   var body: some View {
     let index = model.store.albums
@@ -30,10 +31,10 @@ struct PhoneLibrary: View {
                                    count: compact ? 3 : 2), spacing: 20) {
             ForEach(releases, id: \.self) { key in
               if let song = index.groups[key]?.first {
-                Button { album.open(key) } label: {
+                Button { album.open(key, from: covers) } label: {
                   VStack(alignment: .leading, spacing: 3) {
                     Cover(song: song, radius: 9)
-                      .albumSource(key, in: album)
+                      .albumSource(key, in: covers)
                       .padding(.bottom, 4)
                     Text(song.album).fontWeight(.medium)
                     Text(song.albumCredit).foregroundStyle(.secondary)
@@ -67,7 +68,13 @@ struct PhoneLibrary: View {
         Button("Settings", systemImage: "gearshape") { model.preferences = true }
       }
     }.tint(.primary)
-    .modifier(AlbumZoom(album: album))
+    #if targetEnvironment(simulator)
+      .task {
+        if ProcessInfo.processInfo.arguments.contains("--preview-album"), let key = releases.first {
+          album.open(key, from: covers)
+        }
+      }
+    #endif
   }
 
   private func row<Destination: View>(_ title: String, _ icon: String,
@@ -83,27 +90,29 @@ struct PhoneLibrary: View {
   }
 }
 
+// Recently Added and Albums can both have a mounted tile for the same release.
+@MainActor final class AlbumCovers {
+  var frames: [String: CGRect] = [:]
+}
+
 // A navigation controller serializes pushes during the pop animation. Keep the
 // grid in its tab and animate just the foreground layer back to the artwork.
 @MainActor @Observable final class AlbumPresentation {
-  @ObservationIgnored var covers: [String: CGRect] = [:]
   private(set) var source: CGRect?
   var selection: String?
 
-  func open(_ key: String) {
-    // Freeze the screen position before hiding the library navigation bar
-    // changes the scroll view's top inset.
-    source = covers[key]
+  func open(_ key: String, from covers: AlbumCovers) {
+    source = covers.frames[key]
     selection = key
   }
 }
 
 extension View {
-  @ViewBuilder func albumSource(_ key: String?, in album: AlbumPresentation) -> some View {
+  @ViewBuilder func albumSource(_ key: String?, in covers: AlbumCovers) -> some View {
     if let key {
       onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-        album.covers[key] = frame
-      }.onDisappear { album.covers[key] = nil }
+        covers.frames[key] = frame
+      }.onDisappear { covers.frames[key] = nil }
     } else {
       self
     }
@@ -111,12 +120,14 @@ extension View {
 }
 
 struct AlbumZoom: ViewModifier {
-  let album: AlbumPresentation
+  @State private var album = AlbumPresentation()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     let selection = album.selection
+    // Cover the navigation stack without changing its bar or scroll insets.
     return content
+      .environment(album)
       .allowsHitTesting(selection == nil)
       .accessibilityHidden(selection != nil)
       .overlay {
@@ -125,7 +136,7 @@ struct AlbumZoom: ViewModifier {
             if let key = selection {
               let frame = proxy.frame(in: .global)
               let source = album.source?.offsetBy(dx: -frame.minX, dy: -frame.minY)
-              PhoneAlbum(key: key) { album.selection = nil }
+              PhoneAlbum(key: key, insets: proxy.safeAreaInsets) { album.selection = nil }
                 .id(key)
                 .transition(zoom(from: source, in: proxy.size))
             }
@@ -138,8 +149,6 @@ struct AlbumZoom: ViewModifier {
         // album. A second tap or swipe can start while the spring settles.
         .allowsHitTesting(selection != nil)
       }
-      .navigationBarBackButtonHidden(selection != nil)
-      .toolbar(selection == nil ? .automatic : .hidden, for: .navigationBar)
   }
 
   private func zoom(from rect: CGRect?, in size: CGSize) -> AnyTransition {
@@ -218,6 +227,7 @@ private struct AlbumDismissal: ViewModifier {
 private struct PhoneAlbum: View {
   @Environment(Model.self) private var model
   let key: String
+  let insets: EdgeInsets
   let close: () -> Void
 
   var body: some View {
@@ -290,7 +300,7 @@ private struct PhoneAlbum: View {
           }.accessibilityLabel("Album options")
         }.padding(.horizontal, 16).padding(.vertical, 4)
       }
-      .buttonStyle(.plain).background { ArtworkWash(song: song) }
+      .buttonStyle(.plain).background { ArtworkWash(insets: insets, song: song) }
       .environment(\.colorScheme, .dark).tint(.white)
       .modifier(AlbumDismissal(close: close))
     } else {
