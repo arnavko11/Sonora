@@ -125,7 +125,7 @@ public struct Root: View {
 struct Shell: View {
   @Bindable var model: Model
   #if os(iOS)
-    @Namespace private var playerZoom
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if targetEnvironment(simulator)
       @State private var tab = ProcessInfo.processInfo.arguments.contains("--preview-playlists") ? 2 : 0
     #else
@@ -157,8 +157,22 @@ struct Shell: View {
         NavigationStack { SettingsView().toolbar { Button("Done") { model.preferences = false } } }
       }
       #if os(iOS)
-        .fullScreenCover(isPresented: $model.expanded) {
-          PhonePlayer().navigationTransition(.zoom(sourceID: "player", in: playerZoom))
+        .allowsHitTesting(!model.expanded)
+        .accessibilityHidden(model.expanded)
+        .overlay {
+          // Keep the tabs mounted so another swipe can interrupt the closing spring.
+          ZStack {
+            if model.expanded {
+              PhonePlayer()
+                .environment(\.colorScheme, .dark)
+                .accessibilityAction(.escape) { model.expanded = false }
+                .transition(reduceMotion ? .opacity :
+                  .scale(scale: 0.32, anchor: UnitPoint(x: 0.5, y: 0.91)).combined(with: .opacity))
+            }
+          }
+          .allowsHitTesting(model.expanded)
+          .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04),
+                     value: model.expanded)
         }
       #else
         .allowsHitTesting(!model.expanded)
@@ -246,7 +260,7 @@ struct Shell: View {
       if #available(iOS 26, *) {
         phoneTabs.tabBarMinimizeBehavior(.onScrollDown).tabViewBottomAccessory {
           if let song = model.player.song {
-            PhoneAccessory(song: song).matchedTransitionSource(id: "player", in: playerZoom)
+            PhoneAccessory(song: song)
           }
         }
       } else {
@@ -259,7 +273,7 @@ struct Shell: View {
     @ViewBuilder func legacyMini(_ index: Int) -> some View {
       if #unavailable(iOS 26) {
         if tab == index, let song = model.player.song {
-          Mini(song: song).matchedTransitionSource(id: "player", in: playerZoom)
+          Mini(song: song)
             .padding(.horizontal, 12).padding(.bottom, 6)
         }
       }

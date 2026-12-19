@@ -12,6 +12,8 @@ import SwiftUI
   private var audioEvents: [NSObjectProtocol] = []
   private var resumeAfterInterruption = false
   private var commands: [(MPRemoteCommand, Any)] = []
+  @ObservationIgnored private var pendingPlays: [String: (date: Date, count: Int)] = [:]
+  @ObservationIgnored private var historySave: Task<Void, Never>?
   var queue = Queue()
   var playing = false
   var volume = 1.0 { didSet { engine.volume = Float(volume) } }
@@ -114,8 +116,8 @@ import SwiftUI
   func load() {
     if let end { NotificationCenter.default.removeObserver(end) }
     if let failure { NotificationCenter.default.removeObserver(failure) }
-    engine.replaceCurrentItem(with: nil)
     guard let song else {
+      engine.replaceCurrentItem(with: nil)
       pause()
       return
     }
@@ -123,23 +125,48 @@ import SwiftUI
     engine.replaceCurrentItem(with: item)
     end = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-    ) { [weak self] _ in
-      Task { @MainActor in self?.step(1, ended: true) }
+    ) { [weak self, weak item] _ in
+      Task { @MainActor in
+        guard let self, let item, self.engine.currentItem === item else { return }
+        self.step(1, ended: true)
+      }
     }
     failure = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
-    ) { [weak self] _ in
+    ) { [weak self, weak item] _ in
       Task { @MainActor in
-        self?.pause()
-        self?.store.error = Problem.invalid.localizedDescription
+        guard let self, let item, self.engine.currentItem === item else { return }
+        self.pause()
+        self.store.error = Problem.invalid.localizedDescription
       }
-    }
-    store.update { db in
-      db.songs[song.id]?.played = Date()
-      db.songs[song.id]?.plays += 1
     }
     if position > 0 { seek(position) }
     resume()
+    recordPlay(song.id)
+  }
+
+  // Start audio immediately and save a burst of skips in a single library transaction.
+  private func recordPlay(_ id: String) {
+    pendingPlays[id] = (Date(), (pendingPlays[id]?.count ?? 0) + 1)
+    historySave?.cancel()
+    historySave = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      self?.saveHistory()
+    }
+  }
+
+  private func saveHistory() {
+    historySave?.cancel()
+    historySave = nil
+    guard !pendingPlays.isEmpty else { return }
+    let plays = pendingPlays
+    pendingPlays.removeAll()
+    store.update { db in
+      for (id, play) in plays {
+        db.songs[id]?.played = play.date
+        db.songs[id]?.plays += play.count
+      }
+    }
   }
   func step(_ delta: Int, ended: Bool = false) {
     if queue.step(delta, ended: ended) {
@@ -169,7 +196,7 @@ import SwiftUI
       return
     }
     #if os(iOS)
-      try? AVAudioSession.sharedInstance().setActive(true)
+      if !playing { try? AVAudioSession.sharedInstance().setActive(true) }
     #endif
     engine.play()
     playing = true
@@ -179,6 +206,7 @@ import SwiftUI
     engine.pause()
     playing = false
     announce()
+    saveHistory()
   }
   func seek(_ seconds: Double) {
     queue.position = min(max(0, seconds), song?.duration ?? 0)

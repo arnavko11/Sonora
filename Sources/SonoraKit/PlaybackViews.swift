@@ -45,6 +45,9 @@ struct Mini: View {
         controls.padding(10).padding(.trailing, 8).glass(20)
       }
     }
+    #if os(iOS)
+    .modifier(TrackSwipe(mini: true))
+    #else
     .gesture(
       DragGesture(minimumDistance: 32).onEnded { value in
         if value.translation.height < -30 {
@@ -53,6 +56,7 @@ struct Mini: View {
           model.player.step(value.translation.width < 0 ? 1 : -1)
         }
       })
+    #endif
   }
   private var controls: some View {
     HStack(spacing: inline ? 6 : 14) {

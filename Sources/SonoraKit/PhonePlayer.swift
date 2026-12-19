@@ -12,6 +12,63 @@ struct PhoneAccessory: View {
   }
 }
 
+enum PlayerFlick: Equatable {
+  case step(Int), expand, collapse, none
+
+  static func resolve(_ delta: CGSize, projected: CGSize) -> Self {
+    if abs(delta.width) > abs(delta.height) * 1.25 {
+      guard abs(delta.width) >= 32 ||
+        (abs(projected.width) >= 65 && projected.width * delta.width > 0) else { return .none }
+      return .step(delta.width < 0 ? 1 : -1)
+    }
+    guard abs(delta.height) > abs(delta.width) * 1.2 else { return .none }
+    if delta.height < -18, delta.height < -30 || projected.height < -65 { return .expand }
+    if delta.height > 14, delta.height > 72 || projected.height > 115 { return .collapse }
+    return .none
+  }
+}
+
+// Let each drag drive its own offset. A new flick can interrupt the return spring.
+struct TrackSwipe: ViewModifier {
+  @Environment(Model.self) private var model
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.20, bounce: 0.05)))
+  private var offset: CGFloat = 0
+  let mini: Bool
+
+  init(mini: Bool = false) { self.mini = mini }
+
+  func body(content: Content) -> some View {
+    let target = content.offset(x: reduceMotion ? 0 : offset).contentShape(Rectangle())
+    if mini {
+      // A recognized drag must cancel the underlying play or expand button.
+      target.highPriorityGesture(drag)
+    } else {
+      target.simultaneousGesture(drag)
+    }
+  }
+
+  private var drag: some Gesture {
+    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+      .updating($offset) { value, state, _ in
+        let delta = value.translation
+        guard abs(delta.width) > abs(delta.height) * 1.25 else { return }
+        let limit: CGFloat = mini ? 18 : 64
+        state = max(-limit, min(limit, delta.width * (mini ? 0.35 : 0.8)))
+      }
+      .onEnded { value in
+        let action = PlayerFlick.resolve(value.translation, projected: value.predictedEndTranslation)
+        if mini && action == .expand { model.expanded = true }
+        guard case let .step(step) = action else { return }
+        let queue = model.player.queue
+        // A flick past the end must not pause or rewind the currently playing track.
+        guard queue.ids.count > 1,
+              queue.ids.indices.contains(queue.index + step) || queue.mode == .all else { return }
+        model.player.step(step)
+      }
+  }
+}
+
 struct ArtworkWash: View {
   let song: Song
   var body: some View {
@@ -31,6 +88,8 @@ struct ArtworkWash: View {
 struct PhonePlayer: View {
   @Environment(Model.self) private var model
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.2, bounce: 0.04)))
+  private var pull: CGFloat = 0
   @State private var panel = 0
   @State private var scrub: Double?
   private var player: Player { model.player }
@@ -47,9 +106,11 @@ struct PhonePlayer: View {
               Capsule().fill(.white.opacity(0.35)).frame(width: 60, height: 5)
                 .frame(width: 120, height: 36).contentShape(Rectangle())
             }.accessibilityLabel("Close player")
+              .simultaneousGesture(closeDrag)
             Spacer(minLength: 6)
             display(song).frame(width: edge, height: edge)
-              .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: panel)
+              .simultaneousGesture(closeDrag, isEnabled: panel == 0 && height >= edge + 320)
+              .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: panel)
             Spacer(minLength: 22)
             details(song)
             Spacer(minLength: 10)
@@ -76,7 +137,22 @@ struct PhonePlayer: View {
       }
     }
     .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.white)
-    .preferredColorScheme(.dark).tint(.white)
+    .tint(.white)
+    .scaleEffect(reduceMotion ? 1 : 1 - min(0.15, pull / 1500))
+    .offset(y: reduceMotion ? 0 : pull)
+  }
+
+  private var closeDrag: some Gesture {
+    DragGesture(minimumDistance: 10, coordinateSpace: .global)
+      .updating($pull) { value, offset, _ in
+        let delta = value.translation
+        if delta.height > abs(delta.width) * 1.2 { offset = delta.height }
+      }
+      .onEnded { value in
+        if PlayerFlick.resolve(value.translation, projected: value.predictedEndTranslation) == .collapse {
+          model.expanded = false
+        }
+      }
   }
 
   @ViewBuilder private func display(_ song: Song) -> some View {
@@ -96,6 +172,7 @@ struct PhonePlayer: View {
         .shadow(color: .black.opacity(0.32), radius: 26, y: 16)
         .scaleEffect(player.playing ? 1 : 0.735)
         .animation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.12), value: player.playing)
+        .modifier(TrackSwipe())
     }
   }
 

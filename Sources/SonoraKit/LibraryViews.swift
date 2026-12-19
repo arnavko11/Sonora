@@ -24,11 +24,34 @@ struct PlayerBackdrop: View {
 }
 
 struct Cover: View {
+  #if os(iOS)
+    // Key by content so replacing a song's artwork never leaves stale thumbnails.
+    private static let images: NSCache<NSData, UIImage> = {
+      let cache = NSCache<NSData, UIImage>()
+      cache.countLimit = 96
+      cache.totalCostLimit = 48 * 1024 * 1024
+      return cache
+    }()
+  #endif
+
+  private func artwork(_ data: Data) -> PlatformImage? {
+    #if os(iOS)
+      let key = data as NSData
+      if let cached = Self.images.object(forKey: key) { return cached }
+      guard let image = UIImage(data: data) else { return nil }
+      let pixels = image.size.width * image.size.height * image.scale * image.scale
+      Self.images.setObject(image, forKey: key, cost: Int(pixels * 4) + data.count)
+      return image
+    #else
+      return PlatformImage(data: data)
+    #endif
+  }
+
   let song: Song?
   var radius: CGFloat = 14
   var body: some View {
     Color.clear.aspectRatio(1, contentMode: .fit).overlay {
-      if let data = song?.artwork, let image = PlatformImage(data: data) {
+      if let data = song?.artwork, let image = artwork(data) {
         #if os(macOS)
           Image(nsImage: image).resizable().scaledToFill()
         #else

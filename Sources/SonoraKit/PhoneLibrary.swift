@@ -79,8 +79,8 @@ struct PhoneLibrary: View {
   }
 
   private func row<Destination: View>(_ title: String, _ icon: String,
-                                      @ViewBuilder destination: () -> Destination) -> some View {
-    NavigationLink(destination: destination()) {
+                                      @ViewBuilder destination: @escaping () -> Destination) -> some View {
+    NavigationLink { destination() } label: {
       HStack(spacing: 16) {
         Image(systemName: icon).font(.title3).frame(width: 24)
         Text(title)
