@@ -1,4 +1,5 @@
 import AVFoundation
+import Observation
 import SonoraCore
 import XCTest
 
@@ -21,6 +22,51 @@ final class KitTests: XCTestCase {
     }
   #endif
 
+  @MainActor func testAlbumCacheAfterEditAndDelete() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try Store(directory: root, memory: true)
+    var a = Song(id: "a", ext: "mp3", bytes: 1, title: "LEAVE THIS MOMENT")
+    a.artist = "Don Toliver/Malcolm Todd"
+    a.album = "NITROUS"
+    var b = a
+    b.id = "b"
+    b.title = "SURREAL"
+    b.artist = "Don Toliver/SAILORR"
+    try store.commit { db in
+      db.insert(a)
+      db.insert(b)
+    }
+    XCTAssertEqual(store.albums.groups[a.albumKey]?.count, 2)
+    try store.commit { $0.songs[b.id]?.album = "Another release" }
+    XCTAssertEqual(store.albums.recent.count, 2)
+    try store.delete([a.id])
+    XCTAssertNil(store.albums.groups[a.albumKey])
+    XCTAssertEqual(store.songs.map(\.id), [b.id])
+  }
+
+  @MainActor func testProgressDoesNotInvalidateQueueOrSong() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try Store(directory: root, memory: true)
+    var song = Song(id: "a", ext: "mp3", bytes: 1, title: "Song")
+    song.duration = 120
+    store.library.insert(song)
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    let player = Player(store, defaults: defaults)
+    player.queue.ids = [song.id]
+    withObservationTracking {
+      _ = player.song
+      _ = player.queue.ids
+    } onChange: {
+      XCTFail("Progress invalidated the queue or song")
+    }
+    player.seek(23)
+    XCTAssertEqual(player.position, 23)
+    let data = try XCTUnwrap(defaults.data(forKey: "queue"))
+    XCTAssertEqual(try JSONDecoder().decode(Queue.self, from: data).position, 23)
+  }
+
   @MainActor func testRapidQueueStepsAndHistory() async throws {
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -37,8 +83,10 @@ final class KitTests: XCTestCase {
     }
     let player = Player(store, defaults: UserDefaults(suiteName: UUID().uuidString)!)
     player.play(tracks, at: tracks[0].id)
+    player.seek(0.5)
     for delta in [1, 1, -1, 1] { player.step(delta) }
     XCTAssertEqual(player.song?.id, tracks[2].id)
+    XCTAssertEqual(player.position, 0)
     XCTAssertTrue(player.playing)
     XCTAssertTrue(store.songs.allSatisfy { $0.plays == 0 })
     player.pause()
@@ -71,3 +119,37 @@ final class KitTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: store.file(song).path))
   }
 }
+
+#if os(iOS)
+extension KitTests {
+  @MainActor func testAlbumReopensImmediatelyWithItsOwnArtworkBounds() async {
+    let album = AlbumPresentation()
+    let first = CGRect(x: 10, y: 200, width: 160, height: 160)
+    let next = CGRect(x: 180, y: 200, width: 160, height: 160)
+    album.covers = ["a": first, "b": next]
+    album.open("a")
+    album.covers["a"] = first.offsetBy(dx: 0, dy: -40)
+    XCTAssertEqual(album.source, first)
+    album.selection = nil
+    album.open("b")
+    XCTAssertEqual(album.selection, "b")
+    XCTAssertEqual(album.source, next)
+  }
+
+  func testAlbumDismissalKeepsScrollAndEdgeSwipesSeparate() {
+    let down = CGSize(width: 2, height: 22)
+    let fast = CGSize(width: 5, height: 140)
+    XCTAssertFalse(AlbumSwipe.direction(startX: 120, delta: down, atTop: false)
+      .dismiss(down, projected: fast))
+    let pull = AlbumSwipe.direction(startX: 120, delta: down, atTop: true)
+    XCTAssertFalse(pull.dismiss(down, projected: down))
+    XCTAssertTrue(pull.dismiss(down, projected: fast))
+    let right = CGSize(width: 95, height: 4)
+    XCTAssertTrue(AlbumSwipe.direction(startX: 12, delta: right, atTop: false)
+      .dismiss(right, projected: right))
+    XCTAssertFalse(AlbumSwipe.direction(startX: 120, delta: right, atTop: true)
+      .dismiss(right, projected: right))
+    XCTAssertFalse(pull.dismiss(right, projected: right))
+  }
+}
+#endif

@@ -150,8 +150,10 @@ private struct PlaylistCover: View {
   private var covers: [Song] {
     var seen = Set<String>()
     var songs: [Song] = []
+    let albums = model.store.albums
     for id in list.ids {
-      guard let song = model.store.library.songs[id], seen.insert(song.albumKey).inserted else { continue }
+      guard let key = albums.keys[id], seen.insert(key).inserted,
+            let song = model.store.library.songs[id] else { continue }
       songs.append(song)
       if songs.count == 4 { break }
     }

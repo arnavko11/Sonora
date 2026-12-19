@@ -137,8 +137,7 @@ struct NowPlaying: View {
               List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
                 Button(model.store.library.songs[id]?.title ?? "Unavailable") {
                   player.queue.index = index
-                  player.queue.position = 0
-                  player.load()
+                  player.loadFromStart()
                 }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
               }.scrollContentBackground(.hidden)
             }

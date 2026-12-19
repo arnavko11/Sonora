@@ -73,11 +73,16 @@ struct ArtworkWash: View {
   let song: Song
   var body: some View {
     GeometryReader { proxy in
+      // Blur a small texture before enlarging it, so an interactive zoom
+      // doesn't need a full-screen blur pass on every frame.
+      let side = max(proxy.size.width, proxy.size.height, 1) * 1.4
+      let sample: CGFloat = 96
       Cover(song: song, radius: 0)
-        .frame(width: proxy.size.width, height: proxy.size.width)
-        .scaleEffect(max(1, proxy.size.height / max(1, proxy.size.width)) * 1.4)
+        .frame(width: sample, height: sample)
+        .blur(radius: 90 * sample / side, opaque: true)
+        .drawingGroup(opaque: true)
+        .scaleEffect(side / sample)
         .frame(width: proxy.size.width, height: proxy.size.height)
-        .blur(radius: 90, opaque: true)
         .overlay(LinearGradient(colors: [.black.opacity(0.60), .black.opacity(0.84)],
                                 startPoint: .top, endPoint: .bottom))
         .clipped()
@@ -91,7 +96,7 @@ struct PhonePlayer: View {
   @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.2, bounce: 0.04)))
   private var pull: CGFloat = 0
   @State private var panel = 0
-  @State private var scrub: Double?
+  @State private var scroll = ScrollPosition(edge: .top)
   private var player: Player { model.player }
 
   var body: some View {
@@ -110,11 +115,12 @@ struct PhonePlayer: View {
             Spacer(minLength: 6)
             display(song).frame(width: edge, height: edge)
               .simultaneousGesture(closeDrag, isEnabled: panel == 0 && height >= edge + 320)
-              .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: panel)
+              .animation(model.expanded && !reduceMotion ? .easeInOut(duration: 0.18) : nil, value: panel)
             Spacer(minLength: 22)
             details(song)
             Spacer(minLength: 10)
-            timeline(song)
+            PlaybackTimeline(player: player, duration: song.duration)
+              .id(song.id)
             Spacer(minLength: 8)
             Transport(scale: min(1.33, width / 300)).frame(height: 64)
             Spacer(minLength: 10)
@@ -131,7 +137,7 @@ struct PhonePlayer: View {
           .frame(maxWidth: .infinity)
         }.scrollBounceBehavior(.basedOnSize)
           .background { ArtworkWash(song: song) }
-          .onChange(of: song.id) { scrub = nil }
+          .scrollPosition($scroll)
       } else {
         Color.black.onAppear { model.expanded = false }
       }
@@ -140,8 +146,9 @@ struct PhonePlayer: View {
     .tint(.white)
     .onChange(of: model.expanded) {
       if !model.expanded {
+        // This view stays mounted, including on phones where the controls scroll.
+        scroll.scrollTo(edge: .top)
         panel = 0
-        scrub = nil
       }
     }
     .scaleEffect(reduceMotion ? 1 : 1 - min(0.15, pull / 1500))
@@ -168,8 +175,7 @@ struct PhonePlayer: View {
       List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
         Button(model.store.library.songs[id]?.title ?? "Unavailable") {
           player.queue.index = index
-          player.queue.position = 0
-          player.load()
+          player.loadFromStart()
         }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
           .listRowBackground(Color.clear)
       }.listStyle(.plain).scrollContentBackground(.hidden)
@@ -209,23 +215,6 @@ struct PhonePlayer: View {
     }.font(.title3)
   }
 
-  private func timeline(_ song: Song) -> some View {
-    let time = scrub ?? player.position
-    return VStack(spacing: 0) {
-      Rail(value: time / max(1, song.duration), label: "Position", preview: {
-        scrub = $0 * song.duration
-      }) {
-        player.seek($0 * song.duration)
-        scrub = nil
-      }
-      HStack {
-        Text(clock(time))
-        Spacer()
-        Text("−" + clock(max(0, song.duration - time)))
-      }.font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.white.opacity(0.42))
-    }
-  }
-
   private var footer: some View {
     HStack {
       Spacer()
@@ -241,10 +230,34 @@ struct PhonePlayer: View {
   }
 }
 
+// Only the timeline needs to refresh on each playback tick.
+private struct PlaybackTimeline: View {
+  let player: Player
+  let duration: Double
+  @State private var scrub: Double?
+
+  var body: some View {
+    let time = scrub ?? player.position
+    VStack(spacing: 0) {
+      Rail(value: time / max(1, duration), label: "Position", preview: {
+        scrub = $0.map { $0 * duration }
+      }) {
+        player.seek($0 * duration)
+        scrub = nil
+      }
+      HStack {
+        Text(clock(time))
+        Spacer()
+        Text("−" + clock(max(0, duration - time)))
+      }.font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.white.opacity(0.42))
+    }
+  }
+}
+
 private struct Rail: View {
   let value: Double
   let label: String
-  var preview: ((Double) -> Void)? = nil
+  var preview: ((Double?) -> Void)? = nil
   let commit: (Double) -> Void
   @GestureState private var adjusting = false
   var body: some View {
@@ -259,9 +272,13 @@ private struct Rail: View {
         .frame(height: 30).contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
           .updating($adjusting) { _, active, _ in active = true }
-          .onChanged { (preview ?? commit)(Double(min(1, max(0, $0.location.x / width)))) }
+          .onChanged { drag in
+            let fraction = Double(min(1, max(0, drag.location.x / width)))
+            if let preview { preview(fraction) } else { commit(fraction) }
+          }
           .onEnded { commit(Double(min(1, max(0, $0.location.x / width)))) })
     }.frame(height: 30)
+      .onChange(of: adjusting) { if !adjusting { preview?(nil) } }
       .accessibilityElement().accessibilityLabel(Text(label))
       .accessibilityValue(Text(value, format: .percent))
       .accessibilityAdjustableAction { direction in

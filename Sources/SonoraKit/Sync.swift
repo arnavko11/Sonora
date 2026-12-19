@@ -12,10 +12,11 @@ struct TrustedDevice: Codable {
   let name: String
   let credential: Data
 
-  static func load(allowPrompt: Bool = false) -> TrustedDevice? {
-    guard let text = Vault.read("trusted-device-v2", allowPrompt: allowPrompt),
-      let device = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)),
-      device.credential.count == 32 else { return nil }
+  static func load(allowPrompt: Bool = false) throws -> TrustedDevice? {
+    guard let text = try Vault.readCredential("trusted-device-v2", allowPrompt: allowPrompt)
+    else { return nil }
+    let device = try JSONDecoder().decode(Self?.self, from: Data(text.utf8))
+    if let device, device.credential.count != 32 { throw Problem.setup }
     return device
   }
 
@@ -49,10 +50,10 @@ struct TrustedDevice: Codable {
   private var endpoint: NWEndpoint?
   private let network = DispatchQueue(label: "sonora.network")
   private let lyricsProvider: LyricsProvider?
-  private let restoreTrust: (Bool) -> TrustedDevice?
+  private let restoreTrust: (Bool) throws -> TrustedDevice?
   private let remember: (TrustedDevice?) throws -> Void
   init(
-    _ store: Store, restoreTrust: @escaping (Bool) -> TrustedDevice? = TrustedDevice.load,
+    _ store: Store, restoreTrust: @escaping (Bool) throws -> TrustedDevice? = TrustedDevice.load,
     lyricsProvider: LyricsProvider? = nil,
     remember: @escaping (TrustedDevice?) throws -> Void = TrustedDevice.save
   ) {
@@ -162,9 +163,31 @@ struct TrustedDevice: Codable {
     status = "Disconnected"
   }
 
+  private(set) var pairingLocked = false
+
+  @discardableResult
+  func restorePairing(allowPrompt: Bool = false) -> Bool {
+    if trusted != nil { return true }
+    do {
+      trusted = try restoreTrust(allowPrompt)
+      pairingLocked = false
+      return true
+    } catch {
+      pairingLocked = true
+      status = "Couldn’t access the saved pairing. Choose Reconnect to retry Keychain access."
+      return false
+    }
+  }
+
   func start(allowKeychainPrompt: Bool = false) {
     guard !enabled else { return }
-    if trusted == nil { trusted = restoreTrust(allowKeychainPrompt) }
+    #if os(macOS)
+      // Advertising the Mac requires no secrets, even when sync starts at launch.
+      if allowKeychainPrompt && !restorePairing(allowPrompt: true) { return }
+    #else
+      // The phone needs the saved name to find the paired Mac.
+      guard restorePairing(allowPrompt: allowKeychainPrompt) else { return }
+    #endif
     attempts = 0
     enabled = true
     autoJoin = true
@@ -227,6 +250,12 @@ struct TrustedDevice: Codable {
       connection.cancel()
       return
     }
+    #if os(macOS)
+      guard restorePairing() else {
+        connection.cancel()
+        return
+      }
+    #endif
     let channel = Wire(connection)
     wire = channel
     status = "Authenticating…"

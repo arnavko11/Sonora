@@ -27,23 +27,25 @@ public struct Song: Codable, Identifiable, Hashable, Sendable {
   public var lyrics: Lyrics?
   public var synced = false
   public var albumArtist: String?
+  // Some MP3 imports flatten several artist values into one slash-delimited
+  // string in both artist tags. Preserve the original tags for track credits.
   private static let guestSeparator = try! NSRegularExpression(
-    pattern: #"(?i)\s*[\(\[]?\b(?:feat(?:uring)?|ft|with)\.?\s+|[,;]\s+|\s+[&/]\s+|\x00"#)
+    pattern: #"(?i)\s*[\(\[]?\b(?:feat(?:uring)?|ft|with)\.?\s+|[,;、|\x00]\s*|\s+(?:[&x]|and)\s+|\s*/\s*"#)
 
   public var albumCredit: String {
-    if let credit = albumArtist?.trimmingCharacters(in: .whitespacesAndNewlines), !credit.isEmpty {
-      return credit
-    }
-    // Older imports only have track credits. Keep those intact for playback and search.
+    let tag = albumArtist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let credit = tag.isEmpty ? artist.trimmingCharacters(in: .whitespacesAndNewlines) : tag
     guard album != "Unknown Album", !album.isEmpty,
       let match = Self.guestSeparator.firstMatch(
-        in: artist, range: NSRange(artist.startIndex..., in: artist)),
-      let separator = Range(match.range, in: artist)
-    else { return artist }
-    let lead = artist[..<separator.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-    return lead.isEmpty ? artist : lead
+        in: credit, range: NSRange(credit.startIndex..., in: credit)),
+      let separator = Range(match.range, in: credit)
+    else { return credit }
+    let lead = credit[..<separator.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    return lead.isEmpty ? credit : lead
   }
-  public var albumKey: String { album + " · " + albumCredit }
+  public var albumKey: String {
+    album.trimmingCharacters(in: .whitespacesAndNewlines) + " · " + albumCredit
+  }
   public init(id: String, ext: String, bytes: Int64, title: String) {
     self.id = id
     self.ext = ext
@@ -56,6 +58,27 @@ public struct Song: Codable, Identifiable, Hashable, Sendable {
       && bytes > 0 && bytes <= 8_589_934_592 && duration.isFinite && duration > 0
   }
 }
+// Input is in library order. The newest song supplies the grid artwork and
+// display spelling, while each album keeps its tracks in the same order.
+public struct AlbumIndex {
+  public private(set) var groups: [String: [Song]] = [:]
+  public private(set) var recent: [String] = []
+  public private(set) var keys: [String: String] = [:]
+
+  public init(_ songs: [Song]) {
+    var names: [String: String] = [:]
+    for song in songs {
+      let candidate = song.albumKey
+      let identity = candidate.lowercased()
+      let key = names[identity] ?? candidate
+      names[identity] = key
+      keys[song.id] = key
+      if groups[key] == nil { recent.append(key) }
+      groups[key, default: []].append(song)
+    }
+  }
+}
+
 public struct Playlist: Codable, Identifiable, Hashable, Sendable {
   public var id = UUID()
   public var name: String
@@ -76,11 +99,15 @@ public struct Library: Codable, Sendable {
   public mutating func migrateAlbumSelections() {
     let saved = selection.albums
     guard !saved.isEmpty else { return }
+    let index = AlbumIndex(songs.values.sorted { $0.added > $1.added })
     for song in songs.values {
-      let oldKey = song.album + " · " + song.artist
-      if saved.contains(oldKey), oldKey != song.albumKey {
-        selection.albums.remove(oldKey)
-        selection.albums.insert(song.albumKey)
+      guard let key = index.keys[song.id] else { continue }
+      for credit in [song.artist, song.albumArtist ?? "", song.albumCredit] {
+        let old = song.album + " · " + credit
+        if old != key, saved.contains(old), index.groups[old] == nil {
+          selection.albums.remove(old)
+          selection.albums.insert(key)
+        }
       }
     }
   }
@@ -137,8 +164,10 @@ public struct Selection: Codable, Sendable {
   public func manifest(_ library: Library) -> Manifest {
     let playlists = library.lists.filter { lists.contains($0.id) }
     let selected = ids.union(playlists.flatMap(\.ids))
+    let selectedAlbums = Set(albums.map { $0.lowercased() })
     let tracks = library.songs.values.filter {
-      selected.contains($0.id) || albums.contains($0.albumKey) || artists.contains($0.artist)
+      selected.contains($0.id) || artists.contains($0.artist)
+        || (!selectedAlbums.isEmpty && selectedAlbums.contains($0.albumKey.lowercased()))
     }
     return Manifest(
       ids: tracks.map(\.id).sorted(), lists: playlists, prune: prune, confirm: confirm)

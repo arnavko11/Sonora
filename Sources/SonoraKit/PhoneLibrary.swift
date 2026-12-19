@@ -5,18 +5,11 @@ import SonoraCore
 struct PhoneLibrary: View {
   @Environment(Model.self) private var model
   @State private var compact = false
-  private var recent: [Song] {
-    var seen = Set<String>()
-    var result: [Song] = []
-    for song in model.store.songs where seen.insert(song.albumKey).inserted {
-      result.append(song)
-      if result.count == 40 { break }
-    }
-    return result
-  }
+  @State private var album = AlbumPresentation()
 
   var body: some View {
-    let releases = recent
+    let index = model.store.albums
+    let releases = index.recent.prefix(40)
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         row("Albums", "square.stack") { Collections(route: .albums).navigationTitle("Albums") }
@@ -35,16 +28,17 @@ struct PhoneLibrary: View {
           }
           LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
                                    count: compact ? 3 : 2), spacing: 20) {
-            ForEach(releases, id: \.albumKey) { song in
-              NavigationLink {
-                PhoneAlbum(key: song.albumKey)
-              } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                  Cover(song: song, radius: 9)
-                    .padding(.bottom, 4)
-                  Text(song.album).fontWeight(.medium)
-                  Text(song.albumCredit).foregroundStyle(.secondary)
-                }.font(.footnote).lineLimit(1)
+            ForEach(releases, id: \.self) { key in
+              if let song = index.groups[key]?.first {
+                Button { album.open(key) } label: {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Cover(song: song, radius: 9)
+                      .albumSource(key, in: album)
+                      .padding(.bottom, 4)
+                    Text(song.album).fontWeight(.medium)
+                    Text(song.albumCredit).foregroundStyle(.secondary)
+                  }.font(.footnote).lineLimit(1)
+                }
               }
             }
           }
@@ -73,6 +67,7 @@ struct PhoneLibrary: View {
         Button("Settings", systemImage: "gearshape") { model.preferences = true }
       }
     }.tint(.primary)
+    .modifier(AlbumZoom(album: album))
   }
 
   private func row<Destination: View>(_ title: String, _ icon: String,
@@ -88,15 +83,148 @@ struct PhoneLibrary: View {
   }
 }
 
-struct PhoneAlbum: View {
+// A navigation controller serializes pushes during the pop animation. Keep the
+// grid in its tab and animate just the foreground layer back to the artwork.
+@MainActor @Observable final class AlbumPresentation {
+  @ObservationIgnored var covers: [String: CGRect] = [:]
+  private(set) var source: CGRect?
+  var selection: String?
+
+  func open(_ key: String) {
+    // Freeze the screen position before hiding the library navigation bar
+    // changes the scroll view's top inset.
+    source = covers[key]
+    selection = key
+  }
+}
+
+extension View {
+  @ViewBuilder func albumSource(_ key: String?, in album: AlbumPresentation) -> some View {
+    if let key {
+      onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+        album.covers[key] = frame
+      }.onDisappear { album.covers[key] = nil }
+    } else {
+      self
+    }
+  }
+}
+
+struct AlbumZoom: ViewModifier {
+  let album: AlbumPresentation
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func body(content: Content) -> some View {
+    let selection = album.selection
+    return content
+      .allowsHitTesting(selection == nil)
+      .accessibilityHidden(selection != nil)
+      .overlay {
+        GeometryReader { proxy in
+          ZStack {
+            if let key = selection {
+              let frame = proxy.frame(in: .global)
+              let source = album.source?.offsetBy(dx: -frame.minX, dy: -frame.minY)
+              PhoneAlbum(key: key) { album.selection = nil }
+                .id(key)
+                .transition(zoom(from: source, in: proxy.size))
+            }
+          }
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.3, bounce: 0.04),
+                     value: selection)
+        }
+        // Hit testing belongs to the persistent layer, not the disappearing
+        // album. A second tap or swipe can start while the spring settles.
+        .allowsHitTesting(selection != nil)
+      }
+      .navigationBarBackButtonHidden(selection != nil)
+      .toolbar(selection == nil ? .automatic : .hidden, for: .navigationBar)
+  }
+
+  private func zoom(from rect: CGRect?, in size: CGSize) -> AnyTransition {
+    guard !reduceMotion, let rect, size.width > 0 else { return .opacity }
+    let scale = min(1, rect.width / size.width)
+    return .scale(scale: scale)
+      .combined(with: .offset(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+      .combined(with: .opacity)
+  }
+}
+
+enum AlbumSwipe {
+  case down, back, ignored
+
+  static func direction(startX: CGFloat, delta: CGSize, atTop: Bool) -> Self {
+    if startX <= 36 && delta.width > abs(delta.height) * 1.2 { return .back }
+    if atTop && delta.height > abs(delta.width) * 1.2 { return .down }
+    return .ignored
+  }
+
+  func distance(_ delta: CGSize) -> CGFloat {
+    switch self {
+    case .down: max(0, delta.height)
+    case .back: max(0, delta.width)
+    case .ignored: 0
+    }
+  }
+
+  func dismiss(_ delta: CGSize, projected: CGSize) -> Bool {
+    distance(delta) >= 72 || (distance(delta) >= 14 && distance(projected) >= 115)
+  }
+}
+
+private struct AlbumDismissal: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var atTop = true
+  @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.2)))
+  private var drag: (direction: AlbumSwipe?, distance: CGFloat) = (nil, 0)
+  // GestureState may reset before onEnded runs.
+  @State private var endingDirection = AlbumSwipe.ignored
+  let close: () -> Void
+
+  private var swipe: some Gesture {
+    DragGesture(minimumDistance: 10, coordinateSpace: .global)
+      .updating($drag) { value, state, _ in
+        // Lock direction on first movement so scrolling back to the top
+        // cannot also dismiss the album.
+        let direction = state.direction ?? AlbumSwipe.direction(
+          startX: value.startLocation.x, delta: value.translation, atTop: atTop)
+        state = (direction, direction.distance(value.translation))
+      }
+      .onChanged { value in
+        endingDirection = drag.direction ?? AlbumSwipe.direction(
+          startX: value.startLocation.x, delta: value.translation, atTop: atTop)
+      }
+      .onEnded { value in
+        if endingDirection.dismiss(value.translation, projected: value.predictedEndTranslation) {
+          close()
+        }
+      }
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onScrollGeometryChange(for: Bool.self) {
+        $0.contentOffset.y <= -$0.contentInsets.top + 1
+      } action: { _, top in atTop = top }
+      .scaleEffect(reduceMotion ? 1 : 1 - min(0.22, drag.distance / 950))
+      .offset(x: !reduceMotion && drag.direction == .back ? drag.distance * 0.7 : 0,
+              y: !reduceMotion && drag.direction == .down ? drag.distance * 0.7 : 0)
+      .simultaneousGesture(swipe)
+      .accessibilityAction(.escape, close)
+  }
+}
+
+private struct PhoneAlbum: View {
   @Environment(Model.self) private var model
   let key: String
+  let close: () -> Void
+
   var body: some View {
-    let songs = model.store.songs.filter { $0.albumKey == key }.reversed()
-    let tracks = Array(songs)
+    let tracks = Array((model.store.albums.groups[key] ?? []).reversed())
     if let song = tracks.first {
       ScrollView {
-        VStack(spacing: 6) {
+        LazyVStack(spacing: 6) {
           Cover(song: song, radius: 11)
             .containerRelativeFrame(.horizontal) { length, _ in min(360, length * 0.665) }
             .shadow(color: .black.opacity(0.35), radius: 14, y: 7)
@@ -146,17 +274,27 @@ struct PhoneAlbum: View {
             .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 14)
         }.padding(.horizontal, 20)
       }
-      .buttonStyle(.plain).background { ArtworkWash(song: song) }
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ShareLink(item: key)
-        Menu {
-          Button("Delete songs…", role: .destructive) { model.deleting = Set(tracks.map(\.id)) }
-        } label: { Image(systemName: "ellipsis") }
+      .safeAreaInset(edge: .top) {
+        HStack(spacing: 12) {
+          Button(action: close) {
+            Image(systemName: "chevron.backward").frame(width: 44, height: 44).glass(22)
+          }.accessibilityLabel("Back")
+          Spacer()
+          ShareLink(item: key) {
+            Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44).glass(22)
+          }.accessibilityLabel("Share album")
+          Menu {
+            Button("Delete songs…", role: .destructive) { model.deleting = Set(tracks.map(\.id)) }
+          } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44).glass(22)
+          }.accessibilityLabel("Album options")
+        }.padding(.horizontal, 16).padding(.vertical, 4)
       }
+      .buttonStyle(.plain).background { ArtworkWash(song: song) }
       .environment(\.colorScheme, .dark).tint(.white)
+      .modifier(AlbumDismissal(close: close))
     } else {
-      ContentUnavailableView("Album unavailable", systemImage: "square.stack")
+      Color.clear.onAppear(perform: close)
     }
   }
 }

@@ -157,38 +157,46 @@ struct Home: View {
   }
 }
 struct Collections: View {
+  #if os(iOS)
+    @State private var album = AlbumPresentation()
+  #endif
   @Environment(Model.self) var model
   let route: Route
   var body: some View {
-    let groups = Dictionary(grouping: model.store.songs) {
-      route == .albums ? $0.albumKey : route == .genres ? $0.genre : $0.artist
+    let groups = route == .albums ? model.store.albums.groups : Dictionary(grouping: model.store.songs) {
+      route == .genres ? $0.genre : $0.artist
     }
     ScrollView {
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 146), spacing: 18)], spacing: 22) {
         ForEach(groups.keys.sorted(), id: \.self) { name in
           let items = groups[name] ?? []
-          NavigationLink {
+          let tile = VStack(alignment: .leading) {
+            Cover(song: items.first, radius: route == .artists ? 500 : 14)
+              #if os(iOS)
+                .albumSource(route == .albums ? name : nil, in: album)
+              #endif
+            Text(name).font(.headline).lineLimit(2)
+            Text("\(items.count) songs").foregroundStyle(.secondary)
+          }
+          Group {
             #if os(iOS)
               if route == .albums {
-                PhoneAlbum(key: name)
+                Button { album.open(name) } label: { tile }
               } else {
-                Songs(items: items).navigationTitle(name)
+                NavigationLink { Songs(items: items).navigationTitle(name) } label: { tile }
               }
             #else
-              Songs(items: items).navigationTitle(name)
+              NavigationLink { Songs(items: items).navigationTitle(name) } label: { tile }
             #endif
-          } label: {
-            VStack(alignment: .leading) {
-              Cover(song: items.first, radius: route == .artists ? 500 : 14)
-              Text(name).font(.headline).lineLimit(2)
-              Text("\(items.count) songs").foregroundStyle(.secondary)
-            }
           }.buttonStyle(.plain).contextMenu {
             Button("Delete songs…", role: .destructive) { model.deleting = Set(items.map(\.id)) }
           }
         }
       }.padding(20)
     }
+    #if os(iOS)
+      .modifier(AlbumZoom(album: album))
+    #endif
   }
 }
 struct Actions: View {

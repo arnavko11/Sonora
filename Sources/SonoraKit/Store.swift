@@ -81,7 +81,14 @@ enum Media {
 }
 
 @MainActor @Observable public final class Store {
-  var library = Library()
+  var library = Library() {
+    didSet {
+      sortedSongs = nil
+      albumIndex = nil
+    }
+  }
+  @ObservationIgnored private var sortedSongs: [Song]?
+  @ObservationIgnored private var albumIndex: AlbumIndex?
   var error: String?
   var status = ""
   @ObservationIgnored private var lookups: [String: Task<Void, Never>] = [:]
@@ -90,7 +97,22 @@ enum Media {
   private let database: ModelContainer
   private var records: [String: Record] = [:]
   private let encoder = JSONEncoder()
-  var songs: [Song] { library.songs.values.sorted { $0.added > $1.added } }
+  // Observe library even on a cache hit. Navigation and playback ticks can
+  // re-evaluate these views many times without changing the library.
+  var songs: [Song] {
+    let source = library.songs
+    if let sortedSongs { return sortedSongs }
+    let sorted = source.values.sorted { $0.added > $1.added }
+    sortedSongs = sorted
+    return sorted
+  }
+  var albums: AlbumIndex {
+    let sorted = songs
+    if let albumIndex { return albumIndex }
+    let index = AlbumIndex(sorted)
+    albumIndex = index
+    return index
+  }
   init(
     directory: URL = URL.applicationSupportDirectory.appending(path: "SONORA"), memory: Bool = false
   ) throws {

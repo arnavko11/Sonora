@@ -164,9 +164,13 @@ struct Shell: View {
           PhonePlayer()
             .environment(\.colorScheme, .dark)
             .accessibilityAction(.escape) { model.expanded = false }
-            .scaleEffect(model.expanded || reduceMotion ? 1 : 0.96, anchor: .bottom)
-            .opacity(model.expanded ? 1 : 0)
-            .animation(.easeOut(duration: reduceMotion ? 0.08 : 0.14), value: model.expanded)
+            // Only animate the shell. Content and gesture state must be current
+            // on the first frame, even if a tap reverses an in-flight dismissal.
+            .animation(reduceMotion ? .linear(duration: 0.1) : .spring(duration: 0.25, bounce: 0.04)) { view in
+              view.scaleEffect(model.expanded || reduceMotion ? 1 : 0.32,
+                               anchor: UnitPoint(x: 0.5, y: 0.91))
+                .opacity(model.expanded ? 1 : 0)
+            }
             .allowsHitTesting(model.expanded)
             .accessibilityHidden(!model.expanded)
         }

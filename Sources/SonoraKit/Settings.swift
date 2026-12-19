@@ -89,7 +89,7 @@ struct Devices: View {
           }
         }
         #if os(macOS)
-          if sync.request == nil && sync.trusted == nil {
+          if sync.request == nil && sync.trusted == nil && !sync.pairingLocked {
             Text("Select this Mac on your iPhone, then confirm on both devices.")
           }
           Section("Sync original files") {
@@ -105,7 +105,7 @@ struct Devices: View {
           }
           let songs = model.store.songs
           let artists = Set(songs.map(\.artist))
-          let albums = Set(songs.map(\.albumKey))
+          let albums = Set(model.store.albums.groups.keys)
           category("Playlists", \.lists, Set(library.lists.map(\.id))) {
             ForEach(library.lists) { list in Toggle(list.name, isOn: pick(\.lists, list.id)) }
           }
@@ -148,6 +148,11 @@ struct Devices: View {
         #endif
       }
     }.formStyle(.grouped).navigationTitle("Wi-Fi Sync")
+      #if os(macOS)
+        .onChange(of: network, initial: true) {
+          if network { sync.restorePairing() }
+        }
+      #endif
   }
 }
 
@@ -207,7 +212,7 @@ struct SettingsView: View {
         let words = songs.compactMap(\.lyrics).reduce(0) {
           $0 + ((try? JSONEncoder().encode($1).count) ?? 0)
         }
-        Text("\(songs.count) songs • \(Set(songs.map(\.albumKey)).count) albums")
+        Text("\(songs.count) songs • \(model.store.albums.groups.count) albums")
         storage("Audio", audio)
         storage("Artwork", Int64(art))
         storage("Lyrics", Int64(words))

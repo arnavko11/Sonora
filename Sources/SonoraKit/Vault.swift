@@ -9,7 +9,13 @@ enum Vault {
       kSecAttrAccount as String: name,
     ]
   }
-  static func read(_ name: String, allowPrompt: Bool = false) -> String? {
+  static func read(_ name: String) -> String? {
+    try? readCredential(name, allowPrompt: false)
+  }
+
+  // Only a missing item means there is no saved pairing. A locked item must
+  // not send an already paired device through the new-device flow.
+  static func readCredential(_ name: String, allowPrompt: Bool) throws -> String? {
     var request = query(name)
     #if os(macOS)
       // Automatic reads must never interrupt launch with a Keychain dialog.
@@ -19,10 +25,12 @@ enum Vault {
     #endif
     request[kSecReturnData as String] = true
     var value: CFTypeRef?
-    guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
-      let data = value as? Data
-    else { return nil }
-    return String(data: data, encoding: .utf8)
+    let status = SecItemCopyMatching(request as CFDictionary, &value)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = value as? Data,
+      let text = String(data: data, encoding: .utf8)
+    else { throw Problem.setup }
+    return text
   }
   static func save(_ value: String, _ name: String) throws {
     var request = query(name)

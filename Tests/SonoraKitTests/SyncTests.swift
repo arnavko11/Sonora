@@ -33,7 +33,32 @@ final class SyncTests: XCTestCase {
     XCTAssertTrue(reads.isEmpty)
     sync.start()
     sync.stop()
-    XCTAssertEqual(reads, [false])
+    #if os(macOS)
+      XCTAssertTrue(reads.isEmpty, "Starting a Mac listener must not touch Keychain")
+    #else
+      XCTAssertEqual(reads, [false])
+    #endif
+  }
+
+  @MainActor func testLockedPairingRequiresExplicitReconnect() throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try Store(directory: directory, memory: true)
+    var reads: [Bool] = []
+    let sync = Sync(store, restoreTrust: { allowPrompt in
+      reads.append(allowPrompt)
+      guard allowPrompt else { throw Problem.setup }
+      return TrustedDevice(name: "Phone", credential: Data(repeating: 3, count: 32))
+    })
+    XCTAssertFalse(sync.restorePairing())
+    XCTAssertTrue(sync.pairingLocked)
+    XCTAssertNil(sync.request)
+    sync.start(allowKeychainPrompt: true)
+    defer { sync.stop() }
+    XCTAssertEqual(sync.trusted?.name, "Phone")
+    XCTAssertFalse(sync.pairingLocked)
+    XCTAssertTrue(sync.restorePairing())
+    XCTAssertEqual(reads, [false, true])
   }
 
   @MainActor func testDiscoveryIdentity() async {

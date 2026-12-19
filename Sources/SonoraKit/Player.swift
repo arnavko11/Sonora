@@ -18,7 +18,8 @@ import SwiftUI
   var playing = false
   var volume = 1.0 { didSet { engine.volume = Float(volume) } }
   var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
-  var position: Double { queue.position }
+  // Time advances four times per second. Only progress views need those updates.
+  private(set) var position: Double = 0
   let defaults: UserDefaults
   init(_ store: Store, defaults: UserDefaults = .standard) {
     self.store = store
@@ -27,6 +28,7 @@ import SwiftUI
       let saved = try? JSONDecoder().decode(Queue.self, from: data)
     {
       queue = saved
+      position = saved.position
     }
     observer = engine.addPeriodicTimeObserver(
       forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
@@ -34,7 +36,7 @@ import SwiftUI
       MainActor.assumeIsolated {
         guard let self, time.seconds.isFinite, self.engine.currentItem != nil else { return }
         let save = Int(self.position) != Int(time.seconds)
-        self.queue.position = max(0, time.seconds)
+        self.position = max(0, time.seconds)
         if save { self.persist() }
       }
     }
@@ -104,16 +106,21 @@ import SwiftUI
       ))
   }
   func persist() {
-    defaults.set(try? JSONEncoder().encode(queue), forKey: "queue")
+    var snapshot = queue
+    snapshot.position = position
+    defaults.set(try? JSONEncoder().encode(snapshot), forKey: "queue")
   }
   func play(_ songs: [Song], at id: String, shuffle: Bool = false) {
     queue.ids = songs.map(\.id)
     if shuffle { queue.ids.shuffle() }
     queue.index = shuffle ? 0 : (queue.ids.firstIndex(of: id) ?? 0)
-    queue.position = 0
+    loadFromStart()
+  }
+  func loadFromStart() {
+    position = 0
     load()
   }
-  func load() {
+  private func load() {
     if let end { NotificationCenter.default.removeObserver(end) }
     if let failure { NotificationCenter.default.removeObserver(failure) }
     guard let song else {
@@ -170,7 +177,7 @@ import SwiftUI
   }
   func step(_ delta: Int, ended: Bool = false) {
     if queue.step(delta, ended: ended) {
-      load()
+      loadFromStart()
     } else {
       pause()
       seek(0)
@@ -183,7 +190,7 @@ import SwiftUI
     queue.index = min(before, max(0, queue.ids.count - 1))
     if queue.current != id {
       engine.replaceCurrentItem(with: nil)
-      queue.position = 0
+      position = 0
       pause()
     }
     persist()
@@ -209,7 +216,7 @@ import SwiftUI
     saveHistory()
   }
   func seek(_ seconds: Double) {
-    queue.position = min(max(0, seconds), song?.duration ?? 0)
+    position = min(max(0, seconds), song?.duration ?? 0)
     engine.seek(to: CMTime(seconds: position, preferredTimescale: 600))
     announce()
   }

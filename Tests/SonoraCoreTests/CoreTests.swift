@@ -3,6 +3,49 @@ import XCTest
 @testable import SonoraCore
 
 final class CoreTests: XCTestCase {
+  func testNitrousWithoutSoloTrack() throws {
+    var first = Song(id: "1", ext: "mp3", bytes: 1, title: "LEAVE THIS MOMENT")
+    first.artist = "Don Toliver/Malcolm Todd"
+    first.album = "NITROUS"
+    var second = Song(id: "2", ext: "mp3", bytes: 1, title: "SURREAL")
+    second.album = first.album
+    second.artist = "Don Toliver/SAILORR"
+    let key = "NITROUS · Don Toliver"
+    for tagged in [false, true] {
+      if tagged {
+        first.albumArtist = first.artist
+        second.albumArtist = second.artist
+      }
+      var db = Library()
+      db.insert(first)
+      db.insert(second)
+      db.selection.albums = ["NITROUS · Don Toliver/Malcolm Todd"]
+      db = try JSONDecoder().decode(Library.self, from: JSONEncoder().encode(db))
+      db.migrateAlbumSelections()
+      let index = AlbumIndex(Array(db.songs.values))
+      XCTAssertEqual(index.recent, [key])
+      XCTAssertEqual(Set(index.groups[key]?.map(\.artist) ?? []), [first.artist, second.artist])
+      XCTAssertEqual(db.selection.albums, [key])
+      XCTAssertEqual(db.selection.manifest(db).ids, ["1", "2"])
+    }
+  }
+
+  func testAlbumSpellingDifferencesAndUnrelatedReleases() {
+    var a = Song(id: "a", ext: "mp3", bytes: 1, title: "A")
+    a.artist = "Don Toliver/Malcolm Todd"
+    a.album = "Nitrous"
+    var b = a
+    b.id = "b"
+    b.album = " NITROUS "
+    b.artist = "DON TOLIVER and SAILORR"
+    var c = a
+    c.id = "c"
+    c.artist = "Other"
+    let index = AlbumIndex([a, b, c])
+    XCTAssertEqual(index.recent, ["Nitrous · Don Toliver", "Nitrous · Other"])
+    XCTAssertEqual(index.groups[a.albumKey]?.map(\.id), ["a", "b"])
+  }
+
   func testFeaturedCreditsStayOnAlbum() throws {
     var song = Song(id: "a", ext: "mp3", bytes: 1, title: "Song")
     song.album = "First"
