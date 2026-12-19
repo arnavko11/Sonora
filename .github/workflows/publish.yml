@@ -85,7 +85,9 @@ jobs:
 
           **Development build.** The installer is unsigned. The app is ad hoc signed and has not been notarized by Apple. Gatekeeper may block installation.
 
-          The iPhone Library opens albums from the artwork grid. Now Playing expands from the mini-player, with animated artwork and a compact bar when scrolling on iOS 26. On Mac, open Connected Devices and expand Playlists, Artists, Albums or Songs to select or deselect the entire category independently.
+          **iPhone Library and Playlists.** Removed the stray vertical line in Library. Use the new Playlists toolbar to create and sort playlists or switch between list and grid layouts. Open an editable playlist and tap Add Music to select several tracks.
+
+          **Faster swipes.** Flick left or right on the mini-player or Now Playing artwork to change tracks. Swipe up on the mini-player to expand it and pull down on the handle to close it. Artwork caching and batched playback history updates reduce work between gestures.
           NOTES
           printf '\n[Build and test results](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$RUN_ID" >> notes.md
           gh release create "$TAG" SONORA.pkg SONORA.dmg SONORA-unsigned.ipa SHA256SUMS.txt --target "$COMMIT" --prerelease --title "SONORA ${TAG#v}" --notes-file notes.md
