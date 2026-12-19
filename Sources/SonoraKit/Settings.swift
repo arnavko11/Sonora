@@ -21,6 +21,29 @@ struct Devices: View {
         if selected { values.wrappedValue.insert(id) } else { values.wrappedValue.remove(id) }
       })
   }
+  #if os(macOS)
+    private func category<ID: Hashable, Rows: View>(
+      _ title: String, _ path: WritableKeyPath<Selection, Set<ID>>, _ ids: Set<ID>,
+      @ViewBuilder rows: @escaping () -> Rows
+    ) -> some View {
+      let count = model.store.library.selection[keyPath: path].intersection(ids).count
+      let all = !ids.isEmpty && count == ids.count
+      return DisclosureGroup {
+        Button(all ? "Deselect All" : "Select All") {
+          model.store.update { $0.selection.setAll(!all, in: path, available: ids) }
+        }
+        .disabled(ids.isEmpty)
+        .accessibilityHint("Changes only the selection in \(title)")
+        rows()
+      } label: {
+        HStack {
+          Text(title)
+          Spacer()
+          Text("\(count) of \(ids.count)").monospacedDigit().foregroundStyle(.secondary)
+        }
+      }
+    }
+  #endif
   var body: some View {
     let sync = model.sync
     let library = model.store.library
@@ -80,21 +103,24 @@ struct Devices: View {
             }
             .buttonStyle(.borderedProminent).disabled(sync.peer.isEmpty || sync.busy)
           }
-          DisclosureGroup("Playlists") {
+          let songs = model.store.songs
+          let artists = Set(songs.map(\.artist))
+          let albums = Set(songs.map(\.albumKey))
+          category("Playlists", \.lists, Set(library.lists.map(\.id))) {
             ForEach(library.lists) { list in Toggle(list.name, isOn: pick(\.lists, list.id)) }
           }
-          DisclosureGroup("Artists") {
-            ForEach(Set(model.store.songs.map(\.artist)).sorted(), id: \.self) { name in
+          category("Artists", \.artists, artists) {
+            ForEach(artists.sorted(), id: \.self) { name in
               Toggle(name, isOn: pick(\.artists, name))
             }
           }
-          DisclosureGroup("Albums") {
-            ForEach(Set(model.store.songs.map(\.albumKey)).sorted(), id: \.self) { name in
+          category("Albums", \.albums, albums) {
+            ForEach(albums.sorted(), id: \.self) { name in
               Toggle(name, isOn: pick(\.albums, name))
             }
           }
-          DisclosureGroup("Songs") {
-            ForEach(model.store.songs) { song in
+          category("Songs", \.ids, Set(library.songs.keys)) {
+            ForEach(songs) { song in
               Toggle(song.title + " · " + song.artist, isOn: pick(\.ids, song.id))
             }
           }

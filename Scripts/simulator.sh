@@ -14,3 +14,9 @@ xcrun simctl install "$phone" "$app"
 xcrun simctl launch "$phone" com.arnavko11.sonora.phone
 sleep 15
 xcrun simctl io "$phone" screenshot dist/Launch.png
+xcrun simctl launch --terminate-running-process "$phone" com.arnavko11.sonora.phone --preview-mini-player
+sleep 5
+xcrun simctl io "$phone" screenshot dist/MiniPlayer.png
+xcrun simctl launch --terminate-running-process "$phone" com.arnavko11.sonora.phone --preview-mini-player --preview-expanded
+sleep 5
+xcrun simctl io "$phone" screenshot dist/NowPlaying.png

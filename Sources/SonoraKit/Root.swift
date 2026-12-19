@@ -7,6 +7,23 @@ import UniformTypeIdentifiers
   let failure: String?
   public init() {
     do {
+      #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--preview-mini-player") {
+          let preview = Model(try Store(directory: .temporaryDirectory, memory: true))
+          var song = Song(id: String(repeating: "a", count: 64), ext: "mp3", bytes: 1,
+                          title: "Midnight Drive")
+          song.artist = "SONORA"
+          song.duration = 180
+          song.album = "Midnight Drive"
+          preview.store.library.insert(song)
+          preview.expanded = ProcessInfo.processInfo.arguments.contains("--preview-expanded")
+          preview.player.queue = Queue()
+          preview.player.queue.ids = [song.id]
+          model = preview
+          failure = nil
+          return
+        }
+      #endif
       model = Model(try Store())
       failure = nil
     } catch {
@@ -102,16 +119,22 @@ public struct Root: View {
 
 struct Shell: View {
   @Bindable var model: Model
+  #if os(iOS)
+    @Namespace private var playerZoom
+    @State private var tab = 0
+  #endif
   @AppStorage("network") var network = false
   @Environment(\.scenePhase) var phase
   var body: some View {
     @Bindable var store = model.store
     navigation
+      #if os(macOS)
       .safeAreaInset(edge: .bottom) {
         if let song = model.player.song {
           Mini(song: song).padding(.horizontal, 16).padding(.bottom, 8)
         }
       }
+      #endif
       .fileImporter(
         isPresented: $model.picker, allowedContentTypes: types, allowsMultipleSelection: true
       ) { result in
@@ -125,7 +148,9 @@ struct Shell: View {
         NavigationStack { SettingsView().toolbar { Button("Done") { model.preferences = false } } }
       }
       #if os(iOS)
-        .fullScreenCover(isPresented: $model.expanded) { NowPlaying() }
+        .fullScreenCover(isPresented: $model.expanded) {
+          PhonePlayer().navigationTransition(.zoom(sourceID: "player", in: playerZoom))
+        }
       #else
         .allowsHitTesting(!model.expanded)
         .accessibilityHidden(model.expanded)
@@ -209,32 +234,51 @@ struct Shell: View {
       }.searchable(text: $model.query, prompt: "Songs, albums, artists")
         .frame(minWidth: 860, minHeight: 590)
     #else
-      TabView {
-        NavigationStack { Page(route: .home).toolbar { tools } }.tabItem { Route.home.label }
-        NavigationStack {
-          List {
-            ForEach(Array(Route.library.dropFirst()) + [.favorites, .devices]) { item in
-              NavigationLink {
-                Page(route: item)
-              } label: {
-                item.label
-              }
-            }
-            Button("Import from Files", systemImage: "folder.badge.plus") { model.picker = true }
-            Text(model.store.status).font(.caption)
-          }.navigationTitle("Library").toolbar { tools }
-        }.tabItem { Label("Library", systemImage: "square.stack") }
-        NavigationStack { Page(route: .playlists) }.tabItem {
-          Label("Playlists", systemImage: "music.note.list")
+      if #available(iOS 26, *) {
+        phoneTabs.tabBarMinimizeBehavior(.onScrollDown).tabViewBottomAccessory {
+          if let song = model.player.song {
+            PhoneAccessory(song: song).matchedTransitionSource(id: "player", in: playerZoom)
+          }
         }
-        NavigationStack {
-          Songs(items: model.store.songs.filter { $0.matches(model.query) }).searchable(
-            text: $model.query
-          ).navigationTitle("Search")
-        }.tabItem { Label("Search", systemImage: "magnifyingglass") }
+      } else {
+        phoneTabs
       }
     #endif
   }
+  #if os(iOS)
+    // On older systems reserve space inside each tab, above the tab bar.
+    @ViewBuilder func legacyMini(_ index: Int) -> some View {
+      if #unavailable(iOS 26) {
+        if tab == index, let song = model.player.song {
+          Mini(song: song).matchedTransitionSource(id: "player", in: playerZoom)
+            .padding(.horizontal, 12).padding(.bottom, 6)
+        }
+      }
+    }
+    var phoneTabs: some View {
+      TabView(selection: $tab) {
+        Tab("Library", systemImage: "square.stack.fill", value: 0) {
+          NavigationStack { PhoneLibrary() }
+            .safeAreaInset(edge: .bottom) { legacyMini(0) }
+        }
+        Tab("Listen Now", systemImage: "play.circle.fill", value: 1) {
+          NavigationStack { Page(route: .home).toolbar { tools } }
+            .safeAreaInset(edge: .bottom) { legacyMini(1) }
+        }
+        Tab("Playlists", systemImage: "music.note.list", value: 2) {
+          NavigationStack { Page(route: .playlists) }
+            .safeAreaInset(edge: .bottom) { legacyMini(2) }
+        }
+        Tab(value: 3, role: .search) {
+          NavigationStack {
+            Songs(items: model.store.songs.filter { $0.matches(model.query) })
+              .searchable(text: $model.query).navigationTitle("Search")
+          }
+          .safeAreaInset(edge: .bottom) { legacyMini(3) }
+        }
+      }
+    }
+  #endif
   var tools: some View { Button("Settings", systemImage: "gearshape") { model.preferences = true } }
 }
 

@@ -24,6 +24,36 @@ final class CoreTests: XCTestCase {
     db.remove(["a"])
     XCTAssertTrue(db.lists[0].ids.isEmpty)
   }
+  func testSelectAllPerSyncCategory() {
+    var db = Library()
+    for id in ["a", "b"] {
+      var song = Song(id: id, ext: "mp3", bytes: 1, title: id)
+      song.artist = "Artist " + id
+      song.album = "Album " + id
+      db.insert(song)
+      var list = Playlist(id)
+      list.add(id)
+      db.lists.append(list)
+    }
+    var selection = Selection()
+    selection.setAll(true, in: \.lists, available: Set(db.lists.map(\.id)))
+    XCTAssertEqual(selection.manifest(db).lists.count, 2)
+    XCTAssertEqual(selection.manifest(db).ids, ["a", "b"])
+    for (path, ids) in [(\Selection.artists, Set(db.songs.values.map(\.artist))),
+                        (\Selection.albums, Set(db.songs.values.map(\.albumKey))),
+                        (\Selection.ids, Set(db.songs.keys))] {
+      selection[keyPath: path] = [ids.first!]
+      selection.setAll(true, in: path, available: ids)
+      XCTAssertEqual(selection[keyPath: path], ids)
+      XCTAssertEqual(selection.manifest(db).ids, ["a", "b"])
+      selection.setAll(false, in: path, available: ids)
+      XCTAssertTrue(selection[keyPath: path].isEmpty)
+      XCTAssertEqual(selection.lists.count, 2)
+    }
+    selection.setAll(false, in: \.lists, available: Set(db.lists.map(\.id)))
+    XCTAssertTrue(selection.manifest(db).ids.isEmpty)
+  }
+
   func testQueue() throws {
     var queue = Queue()
     queue.ids = ["a", "b"]

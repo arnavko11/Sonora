@@ -101,6 +101,11 @@ public struct Selection: Codable, Sendable {
   public var confirm = true
   public var wifiOnly = true
   public init() {}
+  public mutating func setAll<ID: Hashable>(
+    _ selected: Bool, in category: WritableKeyPath<Selection, Set<ID>>, available: Set<ID>
+  ) {
+    self[keyPath: category] = selected ? available : []
+  }
   public func manifest(_ library: Library) -> Manifest {
     let playlists = library.lists.filter { lists.contains($0.id) }
     let selected = ids.union(playlists.flatMap(\.ids))

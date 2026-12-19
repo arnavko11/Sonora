@@ -134,6 +134,9 @@ struct Home: View {
   }
 }
 struct Collections: View {
+  #if os(iOS)
+    @Namespace private var albumZoom
+  #endif
   @Environment(Model.self) var model
   let route: Route
   var body: some View {
@@ -145,10 +148,22 @@ struct Collections: View {
         ForEach(groups.keys.sorted(), id: \.self) { name in
           let items = groups[name] ?? []
           NavigationLink {
-            Songs(items: items).navigationTitle(name)
+            #if os(iOS)
+              if route == .albums {
+                PhoneAlbum(key: name)
+                  .navigationTransition(.zoom(sourceID: name, in: albumZoom))
+              } else {
+                Songs(items: items).navigationTitle(name)
+              }
+            #else
+              Songs(items: items).navigationTitle(name)
+            #endif
           } label: {
             VStack(alignment: .leading) {
               Cover(song: items.first, radius: route == .artists ? 500 : 14)
+                #if os(iOS)
+                  .matchedTransitionSource(id: name, in: albumZoom)
+                #endif
               Text(name).font(.headline).lineLimit(2)
               Text("\(items.count) songs").foregroundStyle(.secondary)
             }

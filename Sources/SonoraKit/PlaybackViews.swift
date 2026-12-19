@@ -35,65 +35,75 @@ struct Transport: View {
 struct Mini: View {
   @Environment(Model.self) var model
   let song: Song
+  var accessory = false
+  var inline = false
   var body: some View {
-    HStack(spacing: 14) {
+    Group {
+      if accessory {
+        controls.padding(.horizontal, 8)
+      } else {
+        controls.padding(10).padding(.trailing, 8).glass(20)
+      }
+    }
+    .gesture(
+      DragGesture(minimumDistance: 32).onEnded { value in
+        if value.translation.height < -30 {
+          model.expanded = true
+        } else if abs(value.translation.width) > 30 {
+          model.player.step(value.translation.width < 0 ? 1 : -1)
+        }
+      })
+  }
+  private var controls: some View {
+    HStack(spacing: inline ? 6 : 14) {
       Button {
         model.expanded = true
       } label: {
-        HStack(spacing: 12) {
-          Cover(song: song, radius: 9).frame(width: 44, height: 44)
+        HStack(spacing: inline ? 8 : 12) {
+          Cover(song: song, radius: 9).frame(width: inline ? 30 : accessory ? 36 : 44, height: inline ? 30 : accessory ? 36 : 44)
           VStack(alignment: .leading) {
-            Text(song.title).fontWeight(.semibold)
-            Text(song.artist).foregroundStyle(.secondary).font(.caption)
+            Text(song.title).font(inline ? .caption : .body).fontWeight(.semibold)
+            Text(song.artist).foregroundStyle(.secondary).font(inline ? .caption2 : .caption)
           }.lineLimit(1)
           Spacer()
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
-      Transport(small: true)
+      if inline {
+        Button(model.player.playing ? "Pause" : "Play",
+               systemImage: model.player.playing ? "pause.fill" : "play.fill") {
+          model.player.toggle()
+        }.labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 38, height: 44)
+      } else {
+        Transport(small: true)
+      }
       #if os(macOS)
         Output().frame(width: 32, height: 32)
         Slider(value: Binding(get: { model.player.volume }, set: { model.player.volume = $0 }))
           .frame(width: 100).accessibilityLabel("Volume")
       #endif
-    }.padding(10).padding(.trailing, 8).glass(20)
-      .gesture(
-        DragGesture(minimumDistance: 32).onEnded { value in
-          if value.translation.height < -30 {
-            model.expanded = true
-          } else {
-            model.player.step(value.translation.width < 0 ? 1 : -1)
-          }
-        })
+    }
   }
 }
+#if os(macOS)
 struct NowPlaying: View {
   @Environment(Model.self) var model
   @State var panel = 0
   var body: some View {
-    #if os(macOS)
-      GeometryReader { geometry in
-        let size = geometry.size
-        let inset = min(size.width * 0.045, size.height * 0.07)
-        let gap = size.width * 0.05
-        let width = size.width - 2 * inset - gap
-        let scale = min(1.7, max(1, min(size.width / 1120, size.height / 700)))
-        content(layout: AnyLayout(HStackLayout(spacing: gap)),
-                controlWidth: width * 0.45, scale: scale, inset: inset)
-      }
-    #else
-      content(layout: AnyLayout(VStackLayout(spacing: 16)),
-              controlWidth: 480, scale: 1, inset: 24)
-    #endif
+    GeometryReader { geometry in
+      let size = geometry.size
+      let inset = min(size.width * 0.045, size.height * 0.07)
+      let gap = size.width * 0.05
+      let width = size.width - 2 * inset - gap
+      let scale = min(1.7, max(1, min(size.width / 1120, size.height / 700)))
+      content(layout: AnyLayout(HStackLayout(spacing: gap)),
+              controlWidth: width * 0.45, scale: scale, inset: inset)
+    }
   }
 
   @ViewBuilder private func content(layout: AnyLayout, controlWidth: CGFloat, scale: CGFloat,
                        inset: CGFloat) -> some View {
     @Bindable var player = model.player
-    #if os(macOS)
-      let titleFont = Font.system(size: 29 * scale, weight: .bold)
-    #else
-      let titleFont = Font.title2.bold()
-    #endif
+    let titleFont = Font.system(size: 29 * scale, weight: .bold)
     VStack(spacing: 16) {
       HStack(spacing: 14) {
         Button("Close", systemImage: "chevron.down") { model.expanded = false }
@@ -181,9 +191,6 @@ struct NowPlaying: View {
       }
     }
     .buttonStyle(.plain).padding(inset)
-    #if os(iOS)
-      .frame(maxWidth: 560)
-    #endif
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background {
       PlayerBackdrop()
@@ -192,6 +199,7 @@ struct NowPlaying: View {
     .environment(\.colorScheme, .dark).foregroundStyle(.white).tint(.white)
   }
 }
+#endif
 struct LyricsView: View {
   @Environment(Model.self) var model
   var body: some View {
