@@ -1,0 +1,27 @@
+name: SONORA iOS 15
+on:
+  push:
+    branches: [work, main]
+    paths: ['Apps/Phone15/**', 'Scripts/phone15.sh', 'Sources/**', '.github/workflows/phone15.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios15-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  phone15:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [device, simulator]
+    steps:
+      - uses: actions/checkout@v6
+      - run: Scripts/select-xcode.sh
+      - run: Scripts/phone15.sh ${{ matrix.build }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SONORA-iOS15-${{ matrix.build }}
+          path: dist/SONORA-iOS15*
+          if-no-files-found: error
