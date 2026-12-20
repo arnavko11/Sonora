@@ -160,7 +160,7 @@ import SwiftUI
     watch(item)
     _ = queue.step(1, ended: true)
     let elapsed = item.currentTime().seconds
-    position = elapsed.isFinite ? elapsed : plan.cue + plan.duration * plan.rate
+    position = elapsed.isFinite ? elapsed : plan.cue + plan.duration * plan.ratio
     recovery = plan.rate == 1 ? nil : (plan.rate, 0)
     restoreTempo()
     recordPlay(mix.id)

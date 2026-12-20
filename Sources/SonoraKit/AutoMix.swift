@@ -16,11 +16,15 @@ import SonoraCore
   private(set) var plan: MixPlan?
   private(set) var active = false
   private var progress = 0.0
+  private var appliedSpeed: Float = 1
+  var outgoingSpeed: Float { outgoing.rate }
+  var outgoingTime: Double { outgoing.currentTime().seconds }
   private var volume: Double
   private let finish: () -> Void
 
   init(
-    outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double, position: Double,
+    outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double,
+    position: Double,
     finish: @escaping () -> Void
   ) {
     self.outgoing = outgoing
@@ -40,8 +44,10 @@ import SonoraCore
       guard !Task.isCancelled, let current = outgoing?.currentItem else { return }
       // currentTime may still reflect the pre-seek position.
       let earliest = max(position, current.currentTime().seconds) + 0.35
-      let plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength,
-                              earliest: earliest)
+      let plan = MixPlan.make(
+        out: a, into: b, length: length, nextLength: nextLength,
+        earliest: earliest)
+      if plan.outgoingRate != 1 { current.audioTimePitchAlgorithm = .spectral }
       if plan.usesEQ {
         let outTap = await Self.attach(to: current)
         let inTap = await Self.attach(to: item)
@@ -81,17 +87,22 @@ import SonoraCore
   func setVolume(_ value: Double) {
     volume = value
     let swap: Int32 = plan?.usesEQ == true && outTap != nil && inTap != nil ? 1 : 0
-    // For a section change, keep the outgoing groove until the pickup,
-    // then exchange bass over one beat centered on the new downbeat.
-    let focused = plan?.section == true || plan?.style == .exchange || plan?.style == .pivot
-    let t = Float(focused ? progress * progress * (3 - 2 * progress) : progress)
+    // Let the high frequencies introduce the next track early. Move the
+    // bass through the center gradually rather than killing both bass lines.
+    let t = Float(progress)
     var a = am_gain(t, 0, swap)
     var b = am_gain(t, 1, swap)
-    if focused && swap != 0 {
-      let beats = plan?.style == .pivot ? 2.0 : plan?.style == .exchange ? 4.0 : 8.0
-      let bass = Float(min(1, max(0, 0.5 + beats * (progress - 0.5))))
-      a.low = 1 - bass
-      b.low = bass
+    if swap != 0 {
+      let width: Float = plan?.style == .pivot ? 0.20 : 0.36
+      let x = min(1, max(0, 0.5 + (t - 0.5) / width))
+      let bass = x * x * (3 - 2 * x)
+      a.low = sqrt(1 - bass)
+      b.low = sqrt(bass)
+      if plan?.style == .pivot || plan?.style == .exchange {
+        // Limit competing vocals and percussion when the keys or grids differ.
+        a.mid *= 1 - 0.65 * bass
+        b.mid *= 0.35 + 0.65 * bass
+      }
     }
     outgoing.volume = Float(value) * a.gain
     incoming.volume = Float(value) * b.gain
@@ -100,15 +111,25 @@ import SonoraCore
   }
 
   func tick(_ time: Double) {
-    guard !active, let plan, plan.start - time <= 0.6,
+    guard !active, let plan, time >= plan.start - plan.leadIn - 0.8,
       incoming.currentItem?.status == .readyToPlay, outgoing.rate > 0
     else { return }
     let now = outgoing.currentTime().seconds
     guard now.isFinite, now < plan.start + plan.duration else { return }
-    let lead = max(0.04, plan.start - now)
+    // Changing AVPlayer.rate also sends time notifications. Quantize the
+    // ramp and write each step once, even for reentrant callbacks.
+    let remaining = plan.start - now
+    let sample = remaining <= 0.8 ? plan.start : floor(now * 4) / 4
+    let speed = Float(plan.speed(at: sample))
+    if speed != appliedSpeed {
+      appliedSpeed = speed
+      outgoing.rate = speed
+    }
+    guard remaining <= 0.6 else { return }
+    let lead = max(0.04, remaining / plan.outgoingRate)
     let host = CMClockGetTime(CMClockGetHostTimeClock())
     let when = CMTimeAdd(host, CMTime(seconds: lead, preferredTimescale: 1_000_000))
-    let cue = plan.cue + max(0, now + lead - plan.start) * plan.rate
+    let cue = plan.cue + max(0, lead - remaining / plan.outgoingRate) * plan.rate
     active = true
     setVolume(volume)
     incoming.setRate(
@@ -152,6 +173,7 @@ import SonoraCore
   }
 
   func resume() {
+    if appliedSpeed != 1 { outgoing.rate = appliedSpeed }
     guard active, let plan else { return }
     incoming.playImmediately(atRate: Float(plan.rate))
     runFade()
@@ -164,6 +186,8 @@ import SonoraCore
     incoming.pause()
     active = false
     plan = nil
+    if appliedSpeed != 1 && outgoing.rate != 0 { outgoing.rate = 1 }
+    appliedSpeed = 1
     progress = 0
     setVolume(volume)
   }

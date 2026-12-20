@@ -40,17 +40,24 @@ final class MixPlaybackTests: XCTestCase {
     let b = try await analyzer.analyze(other, intro: true)
     let pivot = MixPlan.make(out: a, into: b, length: 18, nextLength: 18)
     XCTAssertEqual(pivot.style, .pivot)
-    XCTAssertEqual(pivot.rate, 1)
-    XCTAssertEqual(pivot.start + pivot.duration / 2, try XCTUnwrap(a.edge.accent), accuracy: 0.001)
-    XCTAssertEqual(pivot.cue + pivot.duration / 2, try XCTUnwrap(b.edge.accent), accuracy: 0.001)
+    XCTAssertGreaterThan(pivot.overlap, 5)
+    // The chosen hits may move by whole beats so each side has room.
+    let aBeats = (try XCTUnwrap(a.edge.accent) - pivot.start - pivot.duration / 2) * a.edge.bpm / 60
+    let bBeats =
+      (pivot.cue + pivot.duration * pivot.ratio / 2 - (try XCTUnwrap(b.edge.accent))) * b.edge.bpm
+      / 60
+    XCTAssertEqual(aBeats, aBeats.rounded(), accuracy: 0.001)
+    XCTAssertEqual(bBeats, bBeats.rounded(), accuracy: 0.001)
 
     let closer = dir.appending(path: "c.wav")
     try write(110, to: closer)
     let c = try await analyzer.analyze(closer, intro: true)
     let exchange = MixPlan.make(out: a, into: c, length: 18, nextLength: 18)
-    XCTAssertEqual(exchange.style, .exchange)
-    XCTAssertEqual(exchange.duration, 2, accuracy: 0.01)
-    XCTAssertEqual(exchange.rate, 120.0 / 110, accuracy: 0.002)
+    XCTAssertTrue(exchange.matched)
+    XCTAssertGreaterThan(exchange.overlap, 5)
+    XCTAssertLessThan(exchange.outgoingRate, 1)
+    XCTAssertGreaterThan(exchange.rate, 1)
+    XCTAssertEqual(exchange.outgoingRate * 120, exchange.rate * 110, accuracy: 0.1)
 
     let quiet = dir.appending(path: "padding.wav")
     try write(90, to: quiet) { time in time >= 2 && time < 15 ? 1 : 0 }
@@ -62,7 +69,7 @@ final class MixPlaybackTests: XCTestCase {
     let fallback = MixPlan.make(out: a, into: nil, length: 18, nextLength: 18)
     XCTAssertEqual(fallback.style, .fade)
     XCTAssertEqual(fallback.rate, 1)
-    XCTAssertEqual(fallback.start, 15)
+    XCTAssertEqual(fallback.start, 12)
   }
 
   @MainActor func testLivePivotBetweenDifferentTempos() async throws {
@@ -79,23 +86,27 @@ final class MixPlaybackTests: XCTestCase {
     defer { player.pause() }
     player.autoMix = true
     player.play([a, b], at: a.id)
-    player.seek(13)
+    player.seek(5)
     let mix = try XCTUnwrap(player.mix)
     var overlapped = false
-    for _ in 0..<150 {
+    var sawRamp = false
+    for _ in 0..<360 {
       try await Task.sleep(for: .milliseconds(50))
       if player.queue.index == 1 { break }
+      if !mix.active && (0.96...0.99).contains(mix.outgoingSpeed) { sawRamp = true }
       if mix.active && mix.incoming.volume > 0.1 && mix.incoming.volume < 0.95 {
         overlapped = true
-        XCTAssertEqual(mix.incoming.rate, 1)
+        XCTAssertGreaterThan(mix.incoming.rate, 1)
+        XCTAssertLessThan(mix.outgoingSpeed, 1)
       }
     }
     let plan = try XCTUnwrap(mix.plan)
     XCTAssertEqual(plan.style, .pivot)
     XCTAssertTrue(overlapped)
+    XCTAssertTrue(sawRamp)
     XCTAssertTrue(mix.renderedEQ)
     XCTAssertEqual(player.song?.id, b.id)
-    XCTAssertEqual(player.position, plan.cue + plan.duration, accuracy: 0.5)
+    XCTAssertEqual(player.position, plan.cue + plan.duration * plan.ratio, accuracy: 0.5)
   }
 
   @MainActor func testMidSongBreakMeetsPickup() async throws {
@@ -112,8 +123,9 @@ final class MixPlaybackTests: XCTestCase {
     let into = try await MixAnalyzer.shared.analyze(store.file(b), intro: true)
     let plan = MixPlan.make(out: out, into: into, length: a.duration, nextLength: b.duration)
     XCTAssertTrue(plan.section)
-    XCTAssertEqual(plan.start, 34.2, accuracy: 0.1)
-    XCTAssertEqual(plan.cue, 0.2 + 12 * 60.0 / 124, accuracy: 0.1)
+    XCTAssertGreaterThan(plan.overlap, 10)
+    XCTAssertEqual(plan.start + plan.duration / 2, 36.2, accuracy: 0.1)
+    XCTAssertEqual(plan.cue + plan.duration * plan.ratio / 2, 0.2 + 16 * 60.0 / 124, accuracy: 0.1)
     XCTAssertFalse(
       MixPlan.make(out: out, into: into, length: 64, nextLength: 64, earliest: 36).section)
     let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
@@ -121,25 +133,33 @@ final class MixPlaybackTests: XCTestCase {
     defer { player.pause() }
     player.autoMix = true
     player.play([a, b], at: a.id)
-    player.seek(31)
+    player.seek(23)
     let mix = try XCTUnwrap(player.mix)
     var sawOverlap = false
     var lastOutgoing = 0.0
-    for _ in 0..<140 {
+    var samples = 0
+    var maxDrift = 0.0
+    for _ in 0..<290 {
       try await Task.sleep(for: .milliseconds(100))
       if player.queue.index == 1 { break }
       lastOutgoing = player.position
       if mix.active && mix.incoming.volume > 0.1 && mix.incoming.volume < 0.95 {
         sawOverlap = true
+        let expected = plan.cue + (mix.outgoingTime - plan.start) * plan.ratio
+        maxDrift = max(maxDrift, abs(mix.incoming.currentTime().seconds - expected))
+        samples += 1
+        XCTAssertEqual(mix.outgoingSpeed * 120, mix.incoming.rate * 124, accuracy: 0.15)
       }
     }
     XCTAssertTrue(sawOverlap)
-    XCTAssertEqual(lastOutgoing, 38.2, accuracy: 0.7)
+    XCTAssertGreaterThan(samples, 55)
+    XCTAssertLessThan(maxDrift, 0.10)
+    XCTAssertEqual(lastOutgoing, plan.start + plan.duration, accuracy: 0.7)
     XCTAssertTrue(mix.renderedEQ)
     XCTAssertEqual(player.song?.id, b.id)
-    XCTAssertEqual(player.position, plan.cue + plan.duration * plan.rate, accuracy: 0.6)
+    XCTAssertEqual(player.position, plan.cue + plan.duration * plan.ratio, accuracy: 0.6)
     print(
-      "AutoMix last outgoing position \(lastOutgoing) of \(a.duration)s, incoming at \(player.position)s"
+      "AutoMix overlap \(plan.overlap)s, max drift \(maxDrift)s, last outgoing position \(lastOutgoing) of \(a.duration)s, incoming at \(player.position)s"
     )
   }
 

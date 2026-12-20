@@ -118,23 +118,53 @@ actor MixAnalyzer {
 }
 
 struct MixPlan: Sendable {
-  let start, cue, duration, rate: Double
+  // Start and duration use the outgoing media clock. Cue uses the incoming one.
+  let start, cue, duration: Double
+  let ratio: Double
+  let outgoingRate, leadIn: Double
+  var rate: Double { ratio * outgoingRate }
+  var overlap: Double { duration / outgoingRate }
   enum Style { case blend, exchange, pivot, fade }
   let style: Style
-  var section = false
+  let section: Bool
   var matched: Bool { style == .blend || style == .exchange }
   var usesEQ: Bool { style != .fade }
+
+  private init(
+    start: Double, cue: Double, duration: Double, ratio: Double = 1,
+    earliest: Double, style: Style, section: Bool = false
+  ) {
+    self.start = start
+    self.cue = cue
+    self.duration = duration
+    self.style = style
+    self.section = section
+    // Move both decks to the geometric mean tempo. Leave a steady interval
+    // for host-time scheduling. A late seek may leave no room for a ramp.
+    let room = start - earliest - 0.8
+    leadIn = room >= 2 && ratio != 1 ? min(6, room) : 0
+    outgoingRate = leadIn > 0 ? 1 / sqrt(ratio) : 1
+    self.ratio = ratio
+  }
+
+  func speed(at time: Double) -> Double {
+    guard leadIn > 0 else { return 1 }
+    let x = min(1, max(0, 1 + (time - start + 0.8) / leadIn))
+    return 1 + (outgoingRate - 1) * x * x * (3 - 2 * x)
+  }
 
   static func make(
     out: MixProfile?, into: MixProfile?, length: Double, nextLength: Double, earliest: Double = 0
   ) -> Self {
     let limit = min(length, nextLength) / 3
-    let fade = min(3, limit, max(0.05, length - earliest))
-    let fallback = Self(start: length - fade, cue: 0, duration: fade, rate: 1, style: .fade)
+    let fade = min(6, limit, max(0.05, length - earliest))
+    let fallback = Self(
+      start: length - fade, cue: 0, duration: fade, earliest: earliest, style: .fade)
     guard let out, let into else { return fallback }
     if let plan = sectionMix(
-      out: out, into: into, length: length, nextLength: nextLength, earliest: earliest
-    ) {
+      out: out, into: into, length: length, nextLength: nextLength,
+      earliest: earliest)
+    {
       return plan
     }
 
@@ -143,41 +173,50 @@ struct MixPlan: Sendable {
     guard a.rms > 0, b.rms > 0, a.audible > earliest + 0.8, a.audible <= length + 0.05,
       b.audible < nextLength / 3
     else { return fallback }
-    if let rate = beatRate(a, b), a.cue >= a.audible - 2.1, a.cue <= a.audible,
+    if let ratio = beatRatio(a, b), a.cue >= a.audible - 2.1, a.cue <= a.audible,
       b.cue >= b.audible, b.cue <= b.audible + 2.1
     {
-      // Key uncertainty should shorten melodic overlap, not veto a usable rhythm.
-      let harmony = harmonic(a, b) && abs(rate - 1) <= 0.065
-      let balanced = abs(log2(a.rms / b.rms)) < 0.75
-      let bars = harmony ? (balanced && a.key == b.key ? 4 : 2) : 1
+      let blend = harmonic(a, b) && abs(log2(a.rms / b.rms)) < 0.85
       let bar = 240 / a.bpm
-      let duration = min(Double(bars), floor(min(10, limit, a.cue - earliest) / bar)) * bar
-      if duration >= 1, b.cue + duration * rate < nextLength / 2 {
-        return Self(
-          start: a.cue - duration, cue: b.cue, duration: duration, rate: rate,
-          style: harmony ? .blend : .exchange)
+      let room = min(limit, a.cue - earliest, (nextLength / 2 - b.cue) / ratio)
+      // Prefer complete four- or eight-bar phrases. Short songs and seeks
+      // can still use fewer bars without truncating a beat.
+      for bars in [8, 4, 3, 2, 1] {
+        let duration = Double(bars) * bar
+        guard duration <= room, duration <= (blend ? 18 : 12),
+          bars != 1 || room < 4
+        else { continue }
+        let plan = Self(
+          start: a.cue - duration, cue: b.cue, duration: duration, ratio: ratio,
+          earliest: earliest, style: blend ? .blend : .exchange)
+        if abs(plan.rate - 1) <= 0.11 { return plan }
       }
     }
 
-    // Different tempos can still share one clean hit. Align the onsets
-    // without stretching either track or leaving competing grooves exposed.
-    if let exit = a.accent, let entry = b.accent, a.confidence >= 0.30, b.confidence >= 0.30,
+    // For widely separated tempos, share one accent near the center of a
+    // filtered blend. Move the anchors inward by whole beats to leave room
+    // for both sides of the transition without cutting off the first attack.
+    if var exit = a.accent, var entry = b.accent, a.confidence >= 0.30, b.confidence >= 0.30,
       a.bpm > 0, b.bpm > 0, abs(log2(a.rms / b.rms)) < 1.5
     {
-      let half = min(0.5, 60 / max(a.bpm, b.bpm), exit - earliest)
-      if half >= 0.25, exit + half <= a.audible, entry - half >= b.audible,
-        entry + half < nextLength / 2
-      {
+      let half = min(4, limit / 2, (a.audible - earliest) / 2)
+      let ratio = pivotRatio(a, b)
+      let stepA = 60 / a.bpm
+      let stepB = 60 / b.bpm
+      exit -= max(0, ceil((exit + half - a.audible) / stepA)) * stepA
+      entry += max(0, ceil((b.audible + half * ratio - entry) / stepB)) * stepB
+      if half >= 2, exit - half >= earliest, entry + half * ratio < nextLength / 2 {
         return Self(
-          start: exit - half, cue: entry - half, duration: 2 * half, rate: 1, style: .pivot)
+          start: exit - half, cue: entry - half * ratio, duration: 2 * half,
+          ratio: ratio, earliest: earliest, style: .pivot)
       }
     }
 
-    // Let sparse tails ring longer. Keep dense material from piling up.
     let density = min(1, max(0, (a.edgeRMS / a.rms + b.edgeRMS / b.rms) / 2))
-    let duration = min(4.5 - 3 * density, limit, a.audible - earliest)
+    let duration = min(9 - 3 * density, limit, a.audible - earliest)
     return Self(
-      start: a.audible - duration, cue: b.audible, duration: duration, rate: 1, style: .fade)
+      start: a.audible - duration, cue: b.audible, duration: duration,
+      earliest: earliest, style: .fade)
   }
 
   private static func harmonic(_ a: MixWindow, _ b: MixWindow) -> Bool {
@@ -186,18 +225,25 @@ struct MixPlan: Sendable {
     return distance == 0 || ((a.key > 12) == (b.key > 12) && (distance == 1 || distance == 11))
   }
 
-  private static func beatRate(_ a: MixWindow, _ b: MixWindow) -> Double? {
+  // Compare half/double time on a logarithmic scale so the choice is
+  // symmetric when the queue order is reversed.
+  private static func relativeTempo(_ a: MixWindow, _ b: MixWindow) -> Double {
+    let octaves = log2(a.bpm / b.bpm)
+    return exp2(octaves - octaves.rounded())
+  }
+
+  private static func beatRatio(_ a: MixWindow, _ b: MixWindow) -> Double? {
     guard a.bpm > 0, b.bpm > 0, a.confidence >= 0.3, b.confidence >= 0.3,
       a.rms > 0, b.rms > 0
     else { return nil }
-    var rate = a.bpm / b.bpm
-    if rate > 1.8 { rate /= 2 }
-    if rate < 0.55 { rate *= 2 }
-    return abs(rate - 1) <= 0.10 ? rate : nil
+    let ratio = relativeTempo(a, b)
+    return max(ratio, 1 / ratio) <= 1.21 ? ratio : nil
   }
 
-  // Center the bass swap on a sustained breakdown. Prefer a complementary
-  // lift in the new track. A strong exit can also meet a steady first beat.
+  private static func pivotRatio(_ a: MixWindow, _ b: MixWindow) -> Double {
+    min(1.10, max(1 / 1.10, relativeTempo(a, b)))
+  }
+
   private static func sectionMix(
     out: MixProfile, into: MixProfile, length: Double,
     nextLength: Double, earliest: Double
@@ -210,27 +256,26 @@ struct MixPlan: Sendable {
       for (i, b) in ([into.edge] + into.sections).enumerated() {
         guard b.bpm > 0, b.confidence >= 0.35 else { continue }
         let style: Style
-        let rate: Double
-        let half: Double
-        if let speed = beatRate(a, b) {
-          let harmony = harmonic(a, b) && abs(speed - 1) <= 0.065
-          style = harmony ? .blend : .exchange
-          rate = speed
-          half = (harmony ? 240 : 120) / a.bpm
+        let ratio: Double
+        let lift = i != 0
+        if let speed = beatRatio(a, b) {
+          style = harmonic(a, b) ? .blend : .exchange
+          ratio = speed
         } else {
-          // With divergent tempos only switch early at a pair of strong,
-          // complementary section changes. Center both on the same instant.
-          guard i != 0, a.contrast >= 0.30, b.contrast >= 0.30,
+          guard lift, a.contrast >= 0.30, b.contrast >= 0.30,
             min(a.confidence, b.confidence) >= 0.45
           else { continue }
           style = .pivot
-          rate = 1
-          half = min(0.5, 60 / max(a.bpm, b.bpm))
+          ratio = pivotRatio(a, b)
         }
-        let start = a.boundary - half
-        guard start >= earliest, a.boundary + half <= length - 5 else { continue }
-        let pickup = b.boundary - half * rate
-        let lift = i != 0
+        let bar = 240 / a.bpm
+        let room = min(
+          a.boundary - earliest, length - a.boundary - 3,
+          lift ? (b.boundary - into.edge.audible) / ratio : 8)
+        let cap = style == .blend ? 8.0 : style == .exchange ? 6.0 : 4.0
+        let half = floor(min(room, cap) / bar) * bar
+        guard half >= 2.5 else { continue }
+        let pickup = b.boundary - half * ratio
         if lift {
           guard b.contrast >= 0.2, pickup >= into.edge.audible, pickup <= min(32, nextLength / 3)
           else { continue }
@@ -239,15 +284,17 @@ struct MixPlan: Sendable {
         }
         let cue = lift ? pickup : b.cue
         let imbalance = abs(log2(a.loudRMS / (lift ? b.loudRMS : b.rms)))
-        guard imbalance < 1, cue + 2 * half * rate < nextLength / 2 else { continue }
-        // Penalize large speed/level changes and unnecessary skipped music.
+        guard imbalance < 1, cue + 2 * half * ratio < nextLength / 2 else { continue }
+        let plan = Self(
+          start: a.boundary - half, cue: cue, duration: 2 * half, ratio: ratio,
+          earliest: earliest, style: style, section: true)
+        guard abs(plan.rate - 1) <= 0.11 else { continue }
         let quality = a.contrast + (lift ? b.contrast * 0.6 : 0)
-        let cost = abs(rate - 1) * 2 + imbalance * 0.15 + cue / nextLength * 0.25
+        let cost = abs(ratio - 1) * 2 + imbalance * 0.15 + cue / nextLength * 0.25
         let score = quality - cost + a.boundary / length * 0.15 + (style == .blend ? 0.15 : 0)
         if score > bestScore {
           bestScore = score
-          best = Self(
-            start: start, cue: cue, duration: 2 * half, rate: rate, style: style, section: true)
+          best = plan
         }
       }
     }
