@@ -96,6 +96,26 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
     out.rms = sqrt(sum / (hop * count));
     if (out.rms < .0005)
         return out;
+    // Ignore isolated clicks when locating the first/last audible material.
+    // Keep a short safety margin for soft attacks and reverb tails.
+    const double dt = hop / sr;
+    const double threshold = std::max(.0001, out.rms * .015);
+    int run = 0;
+    for (int k = 0; k < count; ++k) {
+        int i = intro ? k : count - 1 - k;
+        run = energy[i] > threshold ? run + 1 : 0;
+        if (run < 4) continue;
+        int trim = std::clamp(k - 10, 0, int(6 / dt));
+        int edge = intro ? trim : count - trim;
+        out.audible = edge * dt;
+        int begin = intro ? edge : std::max(0, edge - 100);
+        int end = intro ? std::min(count, edge + 100) : edge;
+        double power = 0;
+        for (int j = begin; j < end; ++j) power += energy[j] * energy[j];
+        out.edgeRMS = sqrt(power / (end - begin));
+        break;
+    }
+    if (run < 4) return out;
     out.camelot = key(x, n, sr);
     // Normalized autocorrelation of half-wave onset flux. Penalize longer
     // multiples of the same beat and interpolate the peak for fractional BPM.
@@ -206,11 +226,25 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
         }
     }
     // TransitionPointFinder energy, phrase, position and trend scoring.
-    // Limit head/tail trimming to two seconds.
+    // Pick an audible grid cue for a long blend and an actual transient
+    // for one-beat exchanges. Leave enough audio on each side of the hit.
+    double strongest = 0;
     double lowest = 1e9;
     for (int i = 0; phase + i * period < count; ++i) {
-        double t = phase + i * period, distance = (intro ? t : count - t) * hop / sr;
-        if (distance > 2)
+        double t = phase + i * period;
+        double distance = intro ? t * dt - out.audible : out.audible - t * dt;
+        if (distance >= .55 && distance <= 4 && avg > 0) {
+            int radius = int(.04 / dt);
+            auto begin = flux.begin() + std::max(0, int(t) - radius);
+            auto end = flux.begin() + std::min(count, int(t) + radius + 1);
+            auto peak = std::max_element(begin, end);
+            double score = *peak / (1 + .4 * distance);
+            if (*peak >= 2 * avg && score > strongest) {
+                strongest = score;
+                out.accent = (peak - flux.begin()) * dt;
+            }
+        }
+        if (distance < 0 || distance > 2)
             continue;
         int b = int(t);
         double e = energy[b] / (3 * out.rms);

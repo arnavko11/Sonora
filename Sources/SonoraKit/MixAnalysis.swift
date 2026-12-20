@@ -5,6 +5,8 @@ import SonoraCore
 struct MixWindow: Codable, Sendable {
   let bpm, phase, confidence, rms, cue: Double
   let boundary, contrast, loudRMS: Double
+  let audible, edgeRMS: Double
+  let accent: Double?
   let key: Int
 
   init(_ result: AMWindow, offset: Double) {
@@ -16,6 +18,9 @@ struct MixWindow: Codable, Sendable {
     boundary = offset + result.boundary
     contrast = result.contrast
     loudRMS = result.loudRMS
+    audible = offset + result.audible
+    edgeRMS = result.edgeRMS
+    accent = result.accent > 0 ? offset + result.accent : nil
     key = Int(result.camelot)
   }
 }
@@ -31,7 +36,7 @@ actor MixAnalyzer {
   static let shared = MixAnalyzer()
   let directory: URL
 
-  init(directory: URL = URL.cachesDirectory.appending(path: "Sonora/AutoMix-v2")) {
+  init(directory: URL = URL.cachesDirectory.appending(path: "Sonora/AutoMix-v3")) {
     self.directory = directory
   }
 
@@ -114,54 +119,81 @@ actor MixAnalyzer {
 
 struct MixPlan: Sendable {
   let start, cue, duration, rate: Double
-  let matched: Bool
+  enum Style { case blend, exchange, pivot, fade }
+  let style: Style
   var section = false
+  var matched: Bool { style == .blend || style == .exchange }
+  var usesEQ: Bool { style != .fade }
 
   static func make(
     out: MixProfile?, into: MixProfile?, length: Double, nextLength: Double, earliest: Double = 0
   ) -> Self {
     let limit = min(length, nextLength) / 3
     let fade = min(3, limit, max(0.05, length - earliest))
-    let fallback = Self(start: length - fade, cue: 0, duration: fade, rate: 1, matched: false)
+    let fallback = Self(start: length - fade, cue: 0, duration: fade, rate: 1, style: .fade)
     guard let out, let into else { return fallback }
     if let plan = sectionMix(
-      out: out, into: into, length: length, nextLength: nextLength,
-      earliest: earliest)
-    {
+      out: out, into: into, length: length, nextLength: nextLength, earliest: earliest
+    ) {
       return plan
     }
+
     let a = out.edge
     let b = into.edge
-    guard let rate = compatibleRate(a, b) else { return fallback }
-    let distance = abs((a.key - 1) % 12 - (b.key - 1) % 12)
-    let balanced = abs(log2(a.rms / b.rms)) < 0.75
-    let beats = balanced && distance == 0 ? 16 : 8
-    let beat = 60 / a.bpm
-    let bars = min(Double(beats / 4), floor(min(10, limit, a.cue - earliest) / (4 * beat)))
-    let duration = bars * 4 * beat
-    guard duration >= 1, a.cue <= length + 0.05, a.cue >= length - 2.2,
-      b.cue >= 0, b.cue <= 2, b.cue + duration * rate < nextLength / 2,
-      a.cue - duration > 0
+    guard a.rms > 0, b.rms > 0, a.audible > earliest + 0.8, a.audible <= length + 0.05,
+      b.audible < nextLength / 3
     else { return fallback }
-    return Self(start: a.cue - duration, cue: b.cue, duration: duration, rate: rate, matched: true)
+    if let rate = beatRate(a, b), a.cue >= a.audible - 2.1, a.cue <= a.audible,
+      b.cue >= b.audible, b.cue <= b.audible + 2.1
+    {
+      // Key uncertainty should shorten melodic overlap, not veto a usable rhythm.
+      let harmony = harmonic(a, b) && abs(rate - 1) <= 0.065
+      let balanced = abs(log2(a.rms / b.rms)) < 0.75
+      let bars = harmony ? (balanced && a.key == b.key ? 4 : 2) : 1
+      let bar = 240 / a.bpm
+      let duration = min(Double(bars), floor(min(10, limit, a.cue - earliest) / bar)) * bar
+      if duration >= 1, b.cue + duration * rate < nextLength / 2 {
+        return Self(
+          start: a.cue - duration, cue: b.cue, duration: duration, rate: rate,
+          style: harmony ? .blend : .exchange)
+      }
+    }
+
+    // Different tempos can still share one clean hit. Align the onsets
+    // without stretching either track or leaving competing grooves exposed.
+    if let exit = a.accent, let entry = b.accent, a.confidence >= 0.30, b.confidence >= 0.30,
+      a.bpm > 0, b.bpm > 0, abs(log2(a.rms / b.rms)) < 1.5
+    {
+      let half = min(0.5, 60 / max(a.bpm, b.bpm), exit - earliest)
+      if half >= 0.25, exit + half <= a.audible, entry - half >= b.audible,
+        entry + half < nextLength / 2
+      {
+        return Self(
+          start: exit - half, cue: entry - half, duration: 2 * half, rate: 1, style: .pivot)
+      }
+    }
+
+    // Let sparse tails ring longer. Keep dense material from piling up.
+    let density = min(1, max(0, (a.edgeRMS / a.rms + b.edgeRMS / b.rms) / 2))
+    let duration = min(4.5 - 3 * density, limit, a.audible - earliest)
+    return Self(
+      start: a.audible - duration, cue: b.audible, duration: duration, rate: 1, style: .fade)
   }
 
-  private static func compatibleRate(_ a: MixWindow, _ b: MixWindow) -> Double? {
-    guard a.bpm > 0, b.bpm > 0,
-      a.confidence >= 0.3, b.confidence >= 0.3, a.key > 0, b.key > 0,
+  private static func harmonic(_ a: MixWindow, _ b: MixWindow) -> Bool {
+    guard a.key > 0, b.key > 0 else { return false }
+    let distance = abs((a.key - 1) % 12 - (b.key - 1) % 12)
+    return distance == 0 || ((a.key > 12) == (b.key > 12) && (distance == 1 || distance == 11))
+  }
+
+  private static func beatRate(_ a: MixWindow, _ b: MixWindow) -> Double? {
+    guard a.bpm > 0, b.bpm > 0, a.confidence >= 0.3, b.confidence >= 0.3,
       a.rms > 0, b.rms > 0
     else { return nil }
-    let distance = abs((a.key - 1) % 12 - (b.key - 1) % 12)
-    let sameMode = (a.key > 12) == (b.key > 12)
-    // Detectors can count the same pulse in half-time or double-time.
     var rate = a.bpm / b.bpm
     if rate > 1.8 { rate /= 2 }
     if rate < 0.55 { rate *= 2 }
-    guard distance == 0 || (sameMode && (distance == 1 || distance == 11)),
-      abs(rate - 1) <= 0.065
-    else { return nil }
-
-    return rate
+    return abs(rate - 1) <= 0.10 ? rate : nil
   }
 
   // Center the bass swap on a sustained breakdown. Prefer a complementary
@@ -174,31 +206,48 @@ struct MixPlan: Sendable {
     var best: Self?
     var bestScore = -Double.infinity
     for a in out.sections where a.contrast >= 0.25 && a.confidence >= 0.35 {
-      let bar = 240 / a.bpm
-      let start = a.boundary - bar
-      guard a.boundary >= length * 0.5, a.boundary + bar <= length - 5,
-        start >= earliest
-      else { continue }
+      guard a.bpm > 0, a.boundary >= length * 0.5 else { continue }
       for (i, b) in ([into.edge] + into.sections).enumerated() {
-        guard let rate = compatibleRate(a, b), b.confidence >= 0.35 else { continue }
-        let pickup = b.boundary - bar * rate
+        guard b.bpm > 0, b.confidence >= 0.35 else { continue }
+        let style: Style
+        let rate: Double
+        let half: Double
+        if let speed = beatRate(a, b) {
+          let harmony = harmonic(a, b) && abs(speed - 1) <= 0.065
+          style = harmony ? .blend : .exchange
+          rate = speed
+          half = (harmony ? 240 : 120) / a.bpm
+        } else {
+          // With divergent tempos only switch early at a pair of strong,
+          // complementary section changes. Center both on the same instant.
+          guard i != 0, a.contrast >= 0.30, b.contrast >= 0.30,
+            min(a.confidence, b.confidence) >= 0.45
+          else { continue }
+          style = .pivot
+          rate = 1
+          half = min(0.5, 60 / max(a.bpm, b.bpm))
+        }
+        let start = a.boundary - half
+        guard start >= earliest, a.boundary + half <= length - 5 else { continue }
+        let pickup = b.boundary - half * rate
         let lift = i != 0
         if lift {
-          guard b.contrast >= 0.2, pickup >= 0, pickup <= min(32, nextLength / 3) else { continue }
-        } else if a.contrast < 0.36 {
+          guard b.contrast >= 0.2, pickup >= into.edge.audible, pickup <= min(32, nextLength / 3)
+          else { continue }
+        } else if a.contrast < 0.36 || b.cue < b.audible {
           continue
         }
         let cue = lift ? pickup : b.cue
         let imbalance = abs(log2(a.loudRMS / (lift ? b.loudRMS : b.rms)))
-        guard imbalance < 1, cue + 2 * bar * rate < nextLength / 2 else { continue }
+        guard imbalance < 1, cue + 2 * half * rate < nextLength / 2 else { continue }
         // Penalize large speed/level changes and unnecessary skipped music.
         let quality = a.contrast + (lift ? b.contrast * 0.6 : 0)
         let cost = abs(rate - 1) * 2 + imbalance * 0.15 + cue / nextLength * 0.25
-        let score = quality - cost + a.boundary / length * 0.15
+        let score = quality - cost + a.boundary / length * 0.15 + (style == .blend ? 0.15 : 0)
         if score > bestScore {
           bestScore = score
           best = Self(
-            start: start, cue: cue, duration: 2 * bar, rate: rate, matched: true, section: true)
+            start: start, cue: cue, duration: 2 * half, rate: rate, style: style, section: true)
         }
       }
     }

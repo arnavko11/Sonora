@@ -40,6 +40,14 @@ final class AutoMixTests: XCTestCase {
     XCTAssertLessThan(window.confidence, 0.3)
   }
 
+  func testEdgeDetectionIgnoresPaddingAndAnIsolatedClick() {
+    var audio = [Float](repeating: 0, count: 96000)
+    audio[120] = 0.6
+    for i in 24000..<84000 { audio[i] = Float(sin(Double(i) * 0.15)) * 0.2 }
+    XCTAssertEqual(am_analyze(audio, 96000, 12000, 1).audible, 2, accuracy: 0.1)
+    XCTAssertEqual(am_analyze(audio, 96000, 12000, 0).audible, 7, accuracy: 0.1)
+  }
+
   func testSilenceAndCrossfader() {
     let silence = [Float](repeating: 0, count: 60000)
     XCTAssertEqual(am_analyze(silence, 60000, 12000, 0).bpm, 0)

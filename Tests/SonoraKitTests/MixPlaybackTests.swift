@@ -38,12 +38,64 @@ final class MixPlaybackTests: XCTestCase {
     let other = dir.appending(path: "b.wav")
     try write(90, to: other)
     let b = try await analyzer.analyze(other, intro: true)
-    for input in [b, nil] {
-      let plan = MixPlan.make(out: a, into: input, length: 18, nextLength: 18)
-      XCTAssertFalse(plan.matched)
-      XCTAssertEqual(plan.rate, 1)
-      XCTAssertEqual(plan.start, 15)
+    let pivot = MixPlan.make(out: a, into: b, length: 18, nextLength: 18)
+    XCTAssertEqual(pivot.style, .pivot)
+    XCTAssertEqual(pivot.rate, 1)
+    XCTAssertEqual(pivot.start + pivot.duration / 2, try XCTUnwrap(a.edge.accent), accuracy: 0.001)
+    XCTAssertEqual(pivot.cue + pivot.duration / 2, try XCTUnwrap(b.edge.accent), accuracy: 0.001)
+
+    let closer = dir.appending(path: "c.wav")
+    try write(110, to: closer)
+    let c = try await analyzer.analyze(closer, intro: true)
+    let exchange = MixPlan.make(out: a, into: c, length: 18, nextLength: 18)
+    XCTAssertEqual(exchange.style, .exchange)
+    XCTAssertEqual(exchange.duration, 2, accuracy: 0.01)
+    XCTAssertEqual(exchange.rate, 120.0 / 110, accuracy: 0.002)
+
+    let quiet = dir.appending(path: "padding.wav")
+    try write(90, to: quiet) { time in time >= 2 && time < 15 ? 1 : 0 }
+    let padded = try await analyzer.analyze(quiet, intro: true)
+    let paddedEnd = try await analyzer.analyze(quiet, intro: false)
+    let trimmed = MixPlan.make(out: paddedEnd, into: padded, length: 18, nextLength: 18)
+    XCTAssertGreaterThan(trimmed.cue, 1.8)
+    XCTAssertLessThan(trimmed.start + trimmed.duration, 15.2)
+    let fallback = MixPlan.make(out: a, into: nil, length: 18, nextLength: 18)
+    XCTAssertEqual(fallback.style, .fade)
+    XCTAssertEqual(fallback.rate, 1)
+    XCTAssertEqual(fallback.start, 15)
+  }
+
+  @MainActor func testLivePivotBetweenDifferentTempos() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    let first = dir.appending(path: "a.wav")
+    let second = dir.appending(path: "b.wav")
+    try write(120, to: first)
+    try write(90, to: second)
+    let a = try await store.install(first)
+    let b = try await store.install(second)
+    let player = Player(store, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+    defer { player.pause() }
+    player.autoMix = true
+    player.play([a, b], at: a.id)
+    player.seek(13)
+    let mix = try XCTUnwrap(player.mix)
+    var overlapped = false
+    for _ in 0..<150 {
+      try await Task.sleep(for: .milliseconds(50))
+      if player.queue.index == 1 { break }
+      if mix.active && mix.incoming.volume > 0.1 && mix.incoming.volume < 0.95 {
+        overlapped = true
+        XCTAssertEqual(mix.incoming.rate, 1)
+      }
     }
+    let plan = try XCTUnwrap(mix.plan)
+    XCTAssertEqual(plan.style, .pivot)
+    XCTAssertTrue(overlapped)
+    XCTAssertTrue(mix.renderedEQ)
+    XCTAssertEqual(player.song?.id, b.id)
+    XCTAssertEqual(player.position, plan.cue + plan.duration, accuracy: 0.5)
   }
 
   @MainActor func testMidSongBreakMeetsPickup() async throws {

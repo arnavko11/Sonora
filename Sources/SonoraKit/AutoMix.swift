@@ -42,7 +42,7 @@ import SonoraCore
       let earliest = max(position, current.currentTime().seconds) + 0.35
       let plan = MixPlan.make(out: a, into: b, length: length, nextLength: nextLength,
                               earliest: earliest)
-      if plan.matched {
+      if plan.usesEQ {
         let outTap = await Self.attach(to: current)
         let inTap = await Self.attach(to: item)
         guard !Task.isCancelled else { return }
@@ -80,15 +80,16 @@ import SonoraCore
 
   func setVolume(_ value: Double) {
     volume = value
-    let swap: Int32 = plan?.matched == true && outTap != nil && inTap != nil ? 1 : 0
+    let swap: Int32 = plan?.usesEQ == true && outTap != nil && inTap != nil ? 1 : 0
     // For a section change, keep the outgoing groove until the pickup,
     // then exchange bass over one beat centered on the new downbeat.
-    let section = plan?.section == true
-    let t = Float(section ? progress * progress * (3 - 2 * progress) : progress)
+    let focused = plan?.section == true || plan?.style == .exchange || plan?.style == .pivot
+    let t = Float(focused ? progress * progress * (3 - 2 * progress) : progress)
     var a = am_gain(t, 0, swap)
     var b = am_gain(t, 1, swap)
-    if section && swap != 0 {
-      let bass = Float(min(1, max(0, 0.5 + 8 * (progress - 0.5))))
+    if focused && swap != 0 {
+      let beats = plan?.style == .pivot ? 2.0 : plan?.style == .exchange ? 4.0 : 8.0
+      let bass = Float(min(1, max(0, 0.5 + beats * (progress - 0.5))))
       a.low = 1 - bass
       b.low = bass
     }
