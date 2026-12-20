@@ -79,6 +79,19 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertEqual(fallback.start, 12)
   }
 
+  @MainActor func testNoDoubleFadeAtBassAndVocalExchange() {
+    for style in [MixPlan.Style.exchange, .pivot] {
+      for step in 0...100 {
+        let (a, b) = AutoMix.gains(at: Float(step) / 100, style: style)
+        for (left, right) in [(a.low, b.low), (a.mid, b.mid)] {
+          let x = left * a.gain
+          let y = right * b.gain
+          XCTAssertEqual(x * x + y * y, 1, accuracy: 0.001)
+        }
+      }
+    }
+  }
+
   @MainActor func testLivePivotBetweenDifferentTempos() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -190,7 +203,7 @@ final class MixPlaybackTests: XCTestCase {
     defer { player.pause() }
     player.autoMix = true
     player.play([a, b], at: a.id)
-    player.seek(41)
+    player.seek(27)
     let mix = try XCTUnwrap(player.mix)
     var maxDrift = 0.0
     var overlapStart: Date?
@@ -222,6 +235,9 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertLessThan(longestGap, 1.5)
     print("AutoMix longest interval without new non-silent PCM buffers \(longestGap)s")
     XCTAssertEqual(plan.style, .exchange)
+    XCTAssertTrue(plan.section)
+    XCTAssertLessThan(plan.start + plan.duration, a.duration - 6)
+    print("AutoMix steady track handoff at \(plan.start + plan.duration)s of \(a.duration)s")
     XCTAssertEqual(plan.duration * out.edge.bpm / 60, 32, accuracy: 0.01)
     XCTAssertEqual(elapsed, plan.overlap, accuracy: 0.8)
     XCTAssertLessThan(maxDrift, 0.10)

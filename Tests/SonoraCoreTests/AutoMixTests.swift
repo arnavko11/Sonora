@@ -18,6 +18,9 @@ final class AutoMixTests: XCTestCase {
       XCTAssertEqual(window.camelot, 20)  // C major (8B)
       XCTAssertGreaterThan(window.rms, 0.05)
       XCTAssertLessThan(window.contrast, 0.25)
+      XCTAssertGreaterThan(window.barCue, 0)
+      let beat = (window.barCue - 0.2) * bpm / 60
+      XCTAssertEqual(beat, beat.rounded(), accuracy: 0.05)
       if bpm == 120 {
         // A single missing kick must not be mistaken for a breakdown.
         for i in 96000..<102000 { samples[i] = 0 }

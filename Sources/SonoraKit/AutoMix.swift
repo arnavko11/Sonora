@@ -126,28 +126,35 @@ import SonoraCore
 
   func setVolume(_ value: Double) {
     volume = value
-    let swap: Int32 = plan?.usesEQ == true && outTap != nil && inTap != nil ? 1 : 0
-    // Let the high frequencies introduce the next track early. Move the
-    // bass through the center gradually rather than killing both bass lines.
-    let t = Float(progress)
-    var a = am_gain(t, 0, swap)
-    var b = am_gain(t, 1, swap)
-    if swap != 0 {
-      let width: Float = plan?.style == .pivot ? 0.20 : 0.36
-      let x = min(1, max(0, 0.5 + (t - 0.5) / width))
-      let bass = x * x * (3 - 2 * x)
-      a.low = sqrt(1 - bass)
-      b.low = sqrt(bass)
-      if plan?.style == .pivot || plan?.style == .exchange {
-        // Limit competing vocals and percussion when the keys or grids differ.
-        a.mid *= 1 - 0.65 * bass
-        b.mid *= 0.35 + 0.65 * bass
-      }
-    }
+    let outTap = self.outTap
+    let style: MixPlan.Style = outTap != nil && inTap != nil ? (plan?.style ?? .fade) : .fade
+    let (a, b) = Self.gains(at: Float(progress), style: style)
     outgoing.volume = Float(value) * a.gain
     incoming.volume = Float(value) * b.gain
     if let outTap { am_eq(outTap, a) }
     if let inTap { am_eq(inTap, b) }
+  }
+
+  // The player already applies the overall crossfade. Normalize each
+  // band against that gain to avoid a second fade and a hollow midpoint.
+  static func gains(at t: Float, style: MixPlan.Style) -> (AMGain, AMGain) {
+    let swap: Int32 = style == .fade ? 0 : 1
+    var a = am_gain(t, 0, swap)
+    var b = am_gain(t, 1, swap)
+    guard swap != 0 else { return (a, b) }
+    func exchange(_ width: Float) -> (Float, Float) {
+      let x = min(1, max(0, 0.5 + (t - 0.5) / width))
+      let mix = x * x * (3 - 2 * x)
+      return (sqrt(1 - mix) / max(0.001, a.gain), sqrt(mix) / max(0.001, b.gain))
+    }
+    (a.low, b.low) = exchange(style == .pivot ? 0.12 : 0.26)
+    // Keep a single dominant vocal through a key change. A pivot has
+    // only one aligned hit, so narrow the percussion overlap as well.
+    if style == .pivot || style == .exchange {
+      (a.mid, b.mid) = exchange(style == .pivot ? 0.22 : 0.42)
+    }
+    if style == .pivot { (a.high, b.high) = exchange(0.62) }
+    return (a, b)
   }
 
   func tick(_ time: Double) {

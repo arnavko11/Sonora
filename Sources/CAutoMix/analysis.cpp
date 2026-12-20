@@ -225,6 +225,31 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
             out.loudRMS = loud;
         }
     }
+    // A mastered track may change phrases without a big drop in RMS.
+    // Look for an attack repeated at the same beat in neighbouring bars.
+    // Keep the anchor local to this grid, away from silence and the edges.
+    auto attack = [&](double beat) {
+        int i = int(round(beat));
+        auto first = flux.begin() + std::max(0, i - 4);
+        auto last = flux.begin() + std::min(count, i + 5);
+        return *std::max_element(first, last);
+    };
+    double bestBar = 0;
+    for (double t = phase + 8 * period; t + 8 * period <= count; t += period) {
+        const double center = attack(t);
+        const double neighbours = std::min(attack(t - 4 * period), attack(t + 4 * period));
+        if (center < avg || neighbours < .5 * avg) continue;
+        const Bar before = bar(t - 4 * period), after = bar(t);
+        if (std::min(before.rms, after.rms) < .35 * out.rms) continue;
+        const double change = (intro ? 1 : -1) * (after.low - before.low) /
+                              (.0001 + before.low + after.low);
+        const double support = std::min(center, 2 * neighbours) + neighbours;
+        const double score = support * (1 + .6 * change) / (1 + 2 * std::abs(t / count - .5));
+        if (score > bestBar) {
+            bestBar = score;
+            out.barCue = t * dt;
+        }
+    }
     // TransitionPointFinder energy, phrase, position and trend scoring.
     // Pick an audible grid cue for a long blend and an actual transient
     // for one-beat exchanges. Leave enough audio on each side of the hit.

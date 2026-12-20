@@ -9,6 +9,7 @@ typedef struct {
     double bpm, phase, confidence, rms, cue;
     double boundary, contrast, loudRMS; // beat-aligned change between sections
     double audible, edgeRMS; // audible edge and level in the adjacent second
+    double barCue; // local bar accent supported by adjacent bars
     double accent; // transient near a grid beat, zero if unreliable
     int32_t camelot; // 1...12 minor, 13...24 major, 0 unknown
 } AMWindow;

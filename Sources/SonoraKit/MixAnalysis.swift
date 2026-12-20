@@ -6,7 +6,7 @@ struct MixWindow: Codable, Sendable {
   let bpm, phase, confidence, rms, cue: Double
   let boundary, contrast, loudRMS: Double
   let audible, edgeRMS: Double
-  let accent: Double?
+  let accent, barCue: Double?
   let key: Int
 
   init(_ result: AMWindow, offset: Double) {
@@ -20,6 +20,7 @@ struct MixWindow: Codable, Sendable {
     loudRMS = result.loudRMS
     audible = offset + result.audible
     edgeRMS = result.edgeRMS
+    barCue = result.barCue > 0 ? offset + result.barCue : nil
     accent = result.accent > 0 ? offset + result.accent : nil
     key = Int(result.camelot)
   }
@@ -36,7 +37,7 @@ actor MixAnalyzer {
   static let shared = MixAnalyzer()
   let directory: URL
 
-  init(directory: URL = URL.cachesDirectory.appending(path: "Sonora/AutoMix-v3")) {
+  init(directory: URL = URL.cachesDirectory.appending(path: "Sonora/AutoMix-v4")) {
     self.directory = directory
   }
 
@@ -72,7 +73,7 @@ actor MixAnalyzer {
         }
       }
     }
-    let profile = MixProfile(edge: edge, sections: sections.filter { $0.contrast > 0 })
+    let profile = MixProfile(edge: edge, sections: sections.filter { $0.contrast > 0 || $0.barCue != nil })
     try Task.checkCancellation()
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try? JSONEncoder().encode(profile).write(to: cache, options: .atomic)
@@ -254,50 +255,58 @@ struct MixPlan: Sendable {
     guard length >= 45, nextLength >= 30 else { return nil }
     var best: Self?
     var bestScore = -Double.infinity
-    for a in out.sections where a.contrast >= 0.25 && a.confidence >= 0.35 {
-      guard a.bpm > 0, a.boundary >= length * 0.5 else { continue }
-      for (i, b) in ([into.edge] + into.sections).enumerated() {
-        guard b.bpm > 0, b.confidence >= 0.35 else { continue }
-        let style: Style
-        let ratio: Double
-        let lift = i != 0
-        if let speed = beatRatio(a, b) {
-          style = harmonic(a, b) ? .blend : .exchange
-          ratio = speed
-        } else {
-          guard lift, a.contrast >= 0.30, b.contrast >= 0.30,
-            min(a.confidence, b.confidence) >= 0.45
-          else { continue }
-          style = .pivot
-          ratio = pivotRatio(a, b)
-        }
-        let bar = 240 / a.bpm
-        let room = min(
-          a.boundary - earliest, length - a.boundary - 3,
-          lift ? (b.boundary - into.edge.audible) / ratio : 8)
-        let cap = style == .pivot ? 4.0 : 8.0
-        let half = floor(min(room, cap) / bar) * bar
-        guard half >= 2.5 else { continue }
-        let pickup = b.boundary - half * ratio
-        if lift {
-          guard b.contrast >= 0.2, pickup >= into.edge.audible, pickup <= min(32, nextLength / 3)
-          else { continue }
-        } else if a.contrast < 0.36 || b.cue < b.audible {
-          continue
-        }
-        let cue = lift ? pickup : b.cue
-        let imbalance = abs(log2(a.loudRMS / (lift ? b.loudRMS : b.rms)))
-        guard imbalance < 1, cue + 2 * half * ratio < nextLength / 2 else { continue }
-        let plan = Self(
-          start: a.boundary - half, cue: cue, duration: 2 * half, ratio: ratio,
-          earliest: earliest, style: style, section: true, steadyOutgoing: steadyOutgoing)
-        guard abs(plan.rate - 1) <= 0.11 else { continue }
-        let quality = a.contrast + (lift ? b.contrast * 0.6 : 0)
-        let cost = abs(ratio - 1) * 2 + imbalance * 0.15 + cue / nextLength * 0.25
-        let score = quality - cost + a.boundary / length * 0.15 + (style == .blend ? 0.15 : 0)
-        if score > bestScore {
-          bestScore = score
-          best = plan
+    for a in out.sections where a.bpm > 0 && a.confidence >= 0.3 {
+      // Prefer a genuine break. On steady tracks, consider a repeated
+      // bar accent too, so the last loud section need not run to the end.
+      var exits = [(time: Double, strength: Double, level: Double)]()
+      if a.contrast >= 0.14 { exits.append((a.boundary, a.contrast, a.loudRMS)) }
+      // A seek past halfway should not trigger an immediate early exit
+      // on a steady beat. Still honor a real upcoming breakdown.
+      if earliest < length / 2, let bar = a.barCue, a.confidence >= 0.4 {
+        exits.append((bar, 0, a.rms))
+      }
+      for exit in exits {
+        let fraction = exit.time / length
+        guard (0.50...0.78).contains(fraction), exit.time - earliest >= 5 else { continue }
+        for b in into.sections where b.bpm > 0 && b.confidence >= 0.3 {
+          let matched = beatRatio(a, b).flatMap { speed -> Double? in
+            let rate = steadyOutgoing ? speed : sqrt(speed)
+            return abs(rate - 1) <= 0.11 ? speed : nil
+          }
+          let ratio = matched ?? pivotRatio(a, b)
+          let style: Style = matched == nil ? .pivot : harmonic(a, b) ? .blend : .exchange
+          var entries = [(time: Double, strength: Double, level: Double)]()
+          if b.contrast >= 0.14 { entries.append((b.boundary, b.contrast, b.loudRMS)) }
+          if let bar = b.barCue { entries.append((bar, 0, b.rms)) }
+          for entry in entries {
+            // For different tempos align a single accented handoff and
+            // keep the competing drum patterns out of the foreground.
+            let bar = 240 / a.bpm
+            let room = min(exit.time - earliest, length - exit.time - 2,
+                           (entry.time - into.edge.audible) / ratio,
+                           (nextLength / 2 - entry.time) / ratio)
+            let bars = style == .pivot ? [2, 1] : [4, 2]
+            guard let count = bars.first(where: { Double($0) * bar <= min(room, 10) })
+            else { continue }
+            let half = Double(count) * bar
+            guard half >= (style == .pivot ? 2.5 : 3) else { continue }
+            let cue = entry.time - half * ratio
+            guard cue >= into.edge.audible, cue <= min(36, nextLength / 3) else { continue }
+            let imbalance = abs(log2(exit.level / entry.level))
+            guard imbalance <= 1.6 else { continue }
+            let plan = Self(
+              start: exit.time - half, cue: cue, duration: 2 * half, ratio: ratio,
+              earliest: earliest, style: style, section: true, steadyOutgoing: steadyOutgoing)
+            guard abs(plan.rate - 1) <= 0.11 else { continue }
+            let quality = exit.strength + entry.strength * 0.65 + min(a.confidence, b.confidence) * 0.2
+            let fit = style == .blend ? 0.42 : style == .exchange ? 0.25 : 0
+            let cost = abs(fraction - 0.65) + imbalance * 0.16 + cue / nextLength * 0.35
+            let score = quality + fit + half * 0.035 - cost - abs(ratio - 1)
+            if score > bestScore {
+              bestScore = score
+              best = plan
+            }
+          }
         }
       }
     }
