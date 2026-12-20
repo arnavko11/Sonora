@@ -277,6 +277,51 @@ final class MixPlaybackTests: XCTestCase {
     print("AutoMix startup and queue edits, longest PCM buffer interval \(longest)s")
   }
 
+  @MainActor func testSecondTrackKeepsItsAudioTapWhenThirdIsPrepared() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    var songs = [Song]()
+    for bpm in [90.0, 120, 124] {
+      let url = dir.appending(path: "handoff-\(bpm).wav")
+      try write(bpm, to: url)
+      songs.append(try await store.install(url))
+    }
+    let player = Player(store, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+    defer { player.pause() }
+    player.autoMix = true
+    player.play(songs, at: songs[0].id)
+    // Force a plain first fade. The next pair needs EQ, so attaching it
+    // after promotion would rebuild the audio path during song two.
+    player.seek(15.8)
+    let first = try XCTUnwrap(player.mix)
+    for _ in 0..<80 where player.queue.index == 0 {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(first.plan?.usesEQ, false)
+    XCTAssertEqual(player.queue.index, 1)
+    let second = try XCTUnwrap(player.mix)
+    XCTAssertEqual(second.id, songs[2].id)
+    let start = second.outgoingTime
+    var count = second.outgoingSignalBuffers
+    XCTAssertGreaterThan(count, 0)
+    var last = Date()
+    var longest = 0.0
+    for _ in 0..<80 {
+      try await Task.sleep(for: .milliseconds(50))
+      let next = second.outgoingSignalBuffers
+      XCTAssertGreaterThanOrEqual(first.incomingSignalBuffers, next)
+      XCTAssertGreaterThanOrEqual(next, count)
+      longest = max(longest, Date().timeIntervalSince(last))
+      if next > count { last = Date() }
+      count = next
+    }
+    XCTAssertEqual(second.plan?.usesEQ, true)
+    XCTAssertGreaterThan(second.outgoingTime - start, 3.6)
+    XCTAssertLessThan(longest, 0.6)
+    print("AutoMix song two, longest PCM buffer interval \(longest)s")
+  }
+
   @MainActor func testBluetoothMixKeepsPlayingWhenIncomingStalls() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

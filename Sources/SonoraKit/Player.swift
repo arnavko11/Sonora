@@ -275,6 +275,7 @@ import SwiftUI
       return
     }
     let item = AVPlayerItem(url: store.file(song))
+    engine.automaticallyWaitsToMinimizeStalling = !autoMix
     if autoMix {
       engine.pause()
       item.audioTimePitchAlgorithm = .timeDomain

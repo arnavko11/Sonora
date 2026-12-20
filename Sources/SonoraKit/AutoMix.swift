@@ -17,6 +17,9 @@ import SonoraCore
   }
   private var inTap: MTAudioProcessingTap?
   private var preparation: Task<Void, Never>?
+  private let nextURL: URL
+  private var loading = false
+  private var ready = false
   private var fade: Task<Void, Never>?
   private(set) var plan: MixPlan?
   private(set) var active = false
@@ -39,9 +42,8 @@ import SonoraCore
     self.volume = volume
     self.finish = finish
     id = next.id
-    let item = AVPlayerItem(url: to)
-    item.audioTimePitchAlgorithm = .timeDomain
-    incoming = AVPlayer(playerItem: item)
+    nextURL = to
+    incoming = AVPlayer()
     incoming.volume = 0
     incoming.automaticallyWaitsToMinimizeStalling = false
     let length = song.duration
@@ -51,17 +53,30 @@ import SonoraCore
       let b = try? await MixAnalyzer.shared.analyze(to, intro: true)
       guard !Task.isCancelled, let current = outgoing?.currentItem else { return }
       // currentTime may still reflect the pre-seek position.
-      let earliest = max(position, current.currentTime().seconds) + 0.35
+      let now = max(position, current.currentTime().seconds)
+      let earliest = now + 0.35
       let plan = MixPlan.make(
         out: a, into: b, length: length, nextLength: nextLength,
         earliest: earliest, steadyOutgoing: steadyOutgoing)
+      self?.plan = plan
+      self?.prepareIfNeeded(at: now)
+    }
+  }
+
+  // Analyze early, but keep the next decoder off the active audio path
+  // until two seconds before the tempo lead-in. This also avoids opening
+  // every intermediate queue choice when the user reorders songs.
+  private func prepareIfNeeded(at time: Double) {
+    guard let plan, !loading, time >= plan.start - plan.leadIn - 2.8 else { return }
+    loading = true
+    let item = AVPlayerItem(url: nextURL)
+    item.audioTimePitchAlgorithm = .timeDomain
+    preparation = Task { [weak self] in
       // Even a plain fade can promote this item into the next EQ blend.
       let tap = await Self.attach(to: item)
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, let player = self?.incoming else { return }
       self?.inTap = tap
-      // Cached analysis can finish before AVPlayer has opened the file.
-      // A seek to zero can also complete while status is still unknown.
-      guard let player = self?.incoming else { return }
+      player.replaceCurrentItem(with: item)
       for _ in 0..<100 {
         if player.status != .unknown && item.status != .unknown { break }
         do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
@@ -74,7 +89,7 @@ import SonoraCore
           !Task.isCancelled else { return }
       }
       guard await player.preroll(atRate: Float(plan.rate)), !Task.isCancelled else { return }
-      self?.plan = plan
+      self?.ready = true
     }
   }
 
@@ -136,7 +151,8 @@ import SonoraCore
   }
 
   func tick(_ time: Double) {
-    guard !active, let plan, time >= plan.start - plan.leadIn - 0.8,
+    prepareIfNeeded(at: time)
+    guard !active, ready, let plan, time >= plan.start - plan.leadIn - 0.8,
       incoming.currentItem?.status == .readyToPlay, outgoing.rate > 0
     else { return }
     let now = outgoing.currentTime().seconds
