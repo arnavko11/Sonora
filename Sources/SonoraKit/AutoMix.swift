@@ -58,12 +58,21 @@ import SonoraCore
         self?.outTap = outTap
         self?.inTap = inTap
       }
-      let cue = CMTime(seconds: plan.cue, preferredTimescale: 48000)
-      guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
-        !Task.isCancelled, let player = self?.incoming
+      // Cached analysis can finish before AVPlayer has opened the file.
+      // A seek to zero can also complete while status is still unknown.
+      guard let player = self?.incoming else { return }
+      for _ in 0..<100 {
+        if player.status != .unknown && item.status != .unknown { break }
+        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+      }
+      guard !Task.isCancelled, player.status == .readyToPlay, item.status == .readyToPlay
       else { return }
-      guard player.status == .readyToPlay, await player.preroll(atRate: Float(plan.rate)),
-        !Task.isCancelled else { return }
+      if plan.cue > 0 {
+        let cue = CMTime(seconds: plan.cue, preferredTimescale: 48000)
+        guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
+          !Task.isCancelled else { return }
+      }
+      guard await player.preroll(atRate: Float(plan.rate)), !Task.isCancelled else { return }
       self?.plan = plan
     }
   }
