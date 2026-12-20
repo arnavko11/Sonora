@@ -4,6 +4,12 @@ Native personal music library for macOS 15+ and iOS 18+. Build with Xcode 26 and
 
 [Builds and downloadable artifacts](https://github.com/arnavko11/Sonora/actions/workflows/apple.yml)
 
+## iOS 15 compatibility build
+
+[Builds for older iPhones](https://github.com/arnavko11/Sonora/actions/workflows/phone15.yml) use the same audio engine, AutoMix, Wi-Fi sync and import code with a simpler SwiftUI interface and SQLite storage. The app has a separate identifier and library. Import audio from Files or pair with a Mac in Settings.
+
+Run `Scripts/phone15.sh` with Xcode 26 to build `dist/SONORA-iOS15-unsigned.ipa`. Sign and provision it before installation. Run `Scripts/phone15.sh simulator` to check import, persistence and a track handoff on an available simulator. The device job checks the iOS 15.0 deployment target in both the plist and the ARM64 binary.
+
 ## Start listening
 
 Open **SONORA.xcodeproj** and choose **SONORAMac** or **SONORAPhone**. Xcode resolves the local Swift package automatically. Select My Mac or an iPhone simulator, then Run. To install on an iPhone, set your team and a unique identifier in Signing & Capabilities.

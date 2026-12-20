@@ -37,9 +37,21 @@ public struct Phone15Root: View {
 private struct Artwork: View {
   let song: Song?
   let size: CGFloat
+  private static let cache: NSCache<NSData, UIImage> = {
+    let cache = NSCache<NSData, UIImage>()
+    cache.totalCostLimit = 16 * 1024 * 1024
+    return cache
+  }()
+  private func image(_ data: Data) -> UIImage? {
+    let key = data as NSData
+    if let result = Self.cache.object(forKey: key) { return result }
+    guard let result = UIImage(data: data) else { return nil }
+    Self.cache.setObject(result, forKey: key, cost: Int(result.size.width * result.size.height * 4))
+    return result
+  }
   var body: some View {
     ZStack {
-      if let data = song?.artwork, let image = UIImage(data: data) {
+      if let data = song?.artwork, let image = image(data) {
         Image(uiImage: image).resizable().scaledToFill()
       } else {
         LinearGradient(colors: [.pink.opacity(0.7), .purple.opacity(0.4)],
@@ -69,6 +81,7 @@ private struct Songs: View {
   @ObservedObject var store: Store
   let player: Player
   let songs: [Song]
+  @State private var removing: Song?
   var body: some View {
     ForEach(songs) { song in
       Button { player.play(songs, at: song.id) } label: { Track(song: song) }
@@ -88,7 +101,15 @@ private struct Songs: View {
               }
             }
           }
+          Button("Delete from Library…", role: .destructive) { removing = song }
         }
+    }
+    .alert(item: $removing) { song in
+      Alert(title: Text("Delete “" + song.title + "”?"),
+            message: Text("This removes the copy in Sonora and its playlist entries."),
+            primaryButton: .destructive(Text("Delete")) {
+              do { try store.delete([song.id]) } catch { store.error = error.localizedDescription }
+            }, secondaryButton: .cancel())
     }
   }
 }

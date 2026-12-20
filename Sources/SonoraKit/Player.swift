@@ -8,30 +8,26 @@ import SwiftUI
 #endif
 @MainActor final class Player {
   let store: Store
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
   let output: AudioOutput
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
+  #if SONORA_IOS15
   private var engine: Deck
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
   private var loaded = false
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
   private(set) var mix: AutoMix?
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
   private var recovery: (rate: Double, step: Int)?
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
   private var ramp: Task<Void, Never>?
+  private var observer: Task<Void, Never>?
+  private var pendingPlays: [String: (date: Date, count: Int)] = [:]
+  private var historySave: Task<Void, Never>?
+  #else
+  @ObservationIgnored private var engine: Deck
+  @ObservationIgnored private var loaded = false
+  @ObservationIgnored private(set) var mix: AutoMix?
+  @ObservationIgnored private var recovery: (rate: Double, step: Int)?
+  @ObservationIgnored private var ramp: Task<Void, Never>?
+  @ObservationIgnored private var observer: Task<Void, Never>?
+  @ObservationIgnored private var pendingPlays: [String: (date: Date, count: Int)] = [:]
+  @ObservationIgnored private var historySave: Task<Void, Never>?
+  #endif
   #if SONORA_IOS15
   @Published
   #endif
@@ -42,21 +38,9 @@ import SwiftUI
       prepareNext()
     }
   }
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var observer: Task<Void, Never>?
   private var audioEvents: [NSObjectProtocol] = []
   private var resumeAfterInterruption = false
   private var commands: [(MPRemoteCommand, Any)] = []
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var pendingPlays: [String: (date: Date, count: Int)] = [:]
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var historySave: Task<Void, Never>?
   #if SONORA_IOS15
   @Published
   #endif

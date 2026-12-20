@@ -89,6 +89,15 @@ enum Media {
 #endif
 @MainActor public final class Store {
   #if SONORA_IOS15
+  private var sortedSongs: [Song]?
+  private var albumIndex: AlbumIndex?
+  private var lookups: [String: Task<Void, Never>] = [:]
+  #else
+  @ObservationIgnored private var sortedSongs: [Song]?
+  @ObservationIgnored private var albumIndex: AlbumIndex?
+  @ObservationIgnored private var lookups: [String: Task<Void, Never>] = [:]
+  #endif
+  #if SONORA_IOS15
   @Published
   #endif
   var library = Library() {
@@ -97,14 +106,6 @@ enum Media {
       albumIndex = nil
     }
   }
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var sortedSongs: [Song]?
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var albumIndex: AlbumIndex?
   #if SONORA_IOS15
   @Published
   #endif
@@ -113,10 +114,6 @@ enum Media {
   @Published
   #endif
   var status = ""
-  #if !SONORA_IOS15
-  @ObservationIgnored
-  #endif
-  private var lookups: [String: Task<Void, Never>] = [:]
   #if SONORA_IOS15
   @Published
   #endif
