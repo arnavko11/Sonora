@@ -25,7 +25,12 @@ AMGain am_gain(float progress, int32_t incoming, int32_t swap);
 
 // Single producer (decoder) and single consumer (audio render thread).
 typedef struct AMStream AMStream;
+#ifdef __APPLE__
+#pragma clang assume_nonnull begin
+AMStream * _Nullable am_stream_create(void);
+#else
 AMStream *am_stream_create(void);
+#endif
 void am_stream_destroy(AMStream *stream);
 void am_reset(AMStream *stream);
 int32_t am_space(AMStream *stream);
@@ -36,6 +41,9 @@ uint64_t am_position(AMStream *stream);
 uint64_t am_signal_buffers(AMStream *stream);
 int32_t am_filtered(AMStream *stream);
 void am_eq(AMStream *stream, AMGain gain);
+#ifdef __APPLE__
+#pragma clang assume_nonnull end
+#endif
 #ifdef __cplusplus
 }
 #endif

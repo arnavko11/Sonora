@@ -38,10 +38,13 @@ import SwiftUI
     }
   }
   var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
-  // Time advances four times per second. Only progress views need those updates.
+  // The transport observes the rendered frame position. Only progress views need those updates.
   private(set) var position: Double = 0
   let defaults: UserDefaults
   init(_ store: Store, defaults: UserDefaults = .standard) {
+    #if os(iOS)
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+    #endif
     let output = AudioOutput()
     self.output = output
     engine = output.first
@@ -54,9 +57,21 @@ import SwiftUI
       queue = saved
       position = saved.position
     }
+    // The system can stop the graph when Bluetooth changes sample rate.
+    // The two decks keep their positions and buffered samples across restart.
+    let notifications = NotificationCenter.default
+    audioEvents.append(notifications.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: output.graph, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        guard let self, self.playing, !self.output.graph.isRunning else { return }
+        do { try self.output.start() } catch {
+          self.pause()
+          self.store.error = error.localizedDescription
+        }
+      }
+    })
     #if os(iOS)
-      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-      let notifications = NotificationCenter.default
       audioEvents.append(
         notifications.addObserver(
           forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main

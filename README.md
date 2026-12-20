@@ -82,4 +82,4 @@ The script archives and exports dist/SONORA.ipa. Use app-store-connect for App S
 
 ## Scope
 
-This is a development build. Spotify links must be publicly readable. Licensed lyrics require a configured provider. No production signing identities are included. Sync preserves original quality without transcoding. AVPlayer advances on completion and does not guarantee gapless transitions. Lock screen and system Now Playing surfaces use MediaPlayer. There is no separate Live Activity or word-level karaoke. Storage totals count media payloads, excluding database overhead and incomplete downloads.
+This is a development build. Spotify links must be publicly readable. Licensed lyrics require a configured provider. No production signing identities are included. Sync preserves original quality without transcoding. Both AutoMix tracks use a shared AVAudioEngine output. Standard queue playback advances on completion and does not guarantee gapless transitions. Lock screen and system Now Playing surfaces use MediaPlayer. There is no separate Live Activity or word-level karaoke. Storage totals count media payloads, excluding database overhead and incomplete downloads.

@@ -2,6 +2,37 @@ import CAutoMix
 import XCTest
 
 final class AutoMixTests: XCTestCase {
+  func testAudioRingWrapPauseAndSeek() throws {
+    let stream = try XCTUnwrap(am_stream_create())
+    defer { am_stream_destroy(stream) }
+    let capacity = am_space(stream)
+    var left = [Float](repeating: 0, count: 4096)
+    var right = left
+    am_play(stream, 1)
+    // Deliberately misalign writes and reads across the circular boundary.
+    var produced = 0
+    for block in 0..<120 {
+      while produced < (block + 1) * left.count {
+        let source = (0..<4093).map { Float(produced + $0) }
+        am_write(stream, source, source.map { -$0 }, Int32(source.count))
+        produced += source.count
+      }
+      XCTAssertEqual(am_render(stream, &left, &right, 4096), 4096)
+      let start = block * 4096
+      XCTAssertTrue(left.enumerated().allSatisfy { $1 == Float(start + $0) })
+      XCTAssertTrue(right.enumerated().allSatisfy { $1 == -Float(start + $0) })
+    }
+    am_play(stream, 0)
+    let paused = am_position(stream)
+    XCTAssertEqual(am_render(stream, &left, &right, 4096), 0)
+    XCTAssertTrue(left.allSatisfy { $0 == 0 })
+    XCTAssertEqual(am_position(stream), paused)
+    am_reset(stream)
+    XCTAssertEqual(am_space(stream), capacity)
+    XCTAssertEqual(am_position(stream), 0)
+    XCTAssertEqual(am_signal_buffers(stream), 0)
+  }
+
   func testTempoGridAndKey() {
     for bpm in [90.0, 116, 120, 124, 128, 140] {
       var samples = [Float]()

@@ -26,12 +26,15 @@ private final class Decoder {
   let file: AVAudioFile
   let converter: AVAudioConverter
   let input, output: AVAudioPCMBuffer
-  var failed = false
+  private var remaining: AVAudioFramePosition
+  private var readError: Error?
   init(_ url: URL, position: Double) throws {
     let file = try AVAudioFile(forReading: url)
     self.file = file
     file.framePosition = min(file.length, AVAudioFramePosition(position * file.processingFormat.sampleRate))
     let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    remaining = AVAudioFramePosition((Double(file.length - file.framePosition)
+      * format.sampleRate / file.processingFormat.sampleRate).rounded())
     guard let converter = AVAudioConverter(from: file.processingFormat, to: format),
       let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192),
       let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192)
@@ -43,25 +46,39 @@ private final class Decoder {
   }
 
   func fill(_ stream: AudioStream) throws -> Bool {
+    guard remaining > 0 else { return false }
     var error: NSError?
     output.frameLength = 0
     let status = converter.convert(to: output, error: &error) { [self] count, state in
+      let available = file.length - file.framePosition
+      guard available > 0 else {
+        state.pointee = .endOfStream
+        return nil
+      }
       do {
-        try file.read(into: input, frameCount: min(count, input.frameCapacity))
-      } catch { failed = true }
-      if failed || input.frameLength == 0 {
+        let amount = min(Int64(min(count, input.frameCapacity)), available)
+        try file.read(into: input, frameCount: AVAudioFrameCount(amount))
+      } catch {
+        readError = error
+        state.pointee = .endOfStream
+        return nil
+      }
+      guard input.frameLength > 0 else {
         state.pointee = .endOfStream
         return nil
       }
       state.pointee = .haveData
       return input
     }
+    if let readError { throw readError }
     if let error { throw error }
-    guard !failed, status != .error, let data = output.floatChannelData else {
+    guard status != .error, let data = output.floatChannelData else {
       throw CocoaError(.fileReadCorruptFile)
     }
-    am_write(stream.buffer, data[0], data[1], Int32(output.frameLength))
-    return status != .endOfStream && output.frameLength > 0
+    let count = min(Int64(output.frameLength), remaining)
+    am_write(stream.buffer, data[0], data[1], Int32(count))
+    remaining -= count
+    return remaining > 0 && status != .endOfStream && count > 0
   }
 }
 
@@ -129,15 +146,23 @@ private final class Decoder {
             await self?.prepared()
           }
         }
+      } catch {
+        guard !Task.isCancelled else { return }
+        print("Sonora decoder failed: \(error)")
+        if am_space(stream.buffer) == 48000 * 4 {
+          await self?.ended(failed: true)
+          return
+        }
+      }
+      // Decoding runs ahead of playback. Always drain buffered audio before
+      // signaling the transport, including a partial last packet.
+      do {
         while am_space(stream.buffer) < 48000 * 4 {
           try await Task.sleep(for: .milliseconds(25))
         }
-        // Allow the time-pitch unit to drain the last render quantum.
         try await Task.sleep(for: .milliseconds(80))
         await self?.ended(failed: false)
-      } catch {
-        await self?.ended(failed: true)
-      }
+      } catch { return }
     }
   }
   private func prepared() {

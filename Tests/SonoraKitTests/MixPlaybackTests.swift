@@ -10,8 +10,10 @@ final class MixPlaybackTests: XCTestCase {
     _ bpm: Double, to url: URL, seconds: Int = 18, minorRoot: Double? = nil,
     level: (Double) -> Float = { _ in 1 }
   ) throws {
-    let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
-    let frames = AVAudioFrameCount(48000 * seconds)
+    let compressed = url.pathExtension == "m4a"
+    let rate = compressed ? 44100.0 : 48000.0
+    let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: compressed ? 2 : 1))
+    let frames = AVAudioFrameCount(Int(rate) * seconds)
     let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     pcm.frameLength = frames
     let samples = try XCTUnwrap(pcm.floatChannelData)[0]
@@ -19,7 +21,7 @@ final class MixPlaybackTests: XCTestCase {
     let third = root * exp2(3.0 / 12)
     let fifth = root * exp2(7.0 / 12)
     for i in 0..<Int(frames) {
-      let t = Double(i) / 48000
+      let t = Double(i) / rate
       let beat = (t - 0.2).truncatingRemainder(dividingBy: 60 / bpm)
       let kick = beat < 0 ? 0 : 0.5 * exp(-20 * beat) * sin(2 * .pi * 80 * beat)
       let chord =
@@ -28,7 +30,14 @@ final class MixPlaybackTests: XCTestCase {
         : sin(root * t) + sin(third * t) + sin(fifth * t)
       samples[i] = Float(kick + 0.08 * chord) * level(t)
     }
-    try AVAudioFile(forWriting: url, settings: format.settings).write(from: pcm)
+    if compressed {
+      pcm.floatChannelData![1].update(from: samples, count: Int(frames))
+      let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192000]
+      try AVAudioFile(forWriting: url, settings: settings).write(from: pcm)
+    } else {
+      try AVAudioFile(forWriting: url, settings: format.settings).write(from: pcm)
+    }
   }
 
   func testCacheAndFallback() async throws {
@@ -344,7 +353,8 @@ final class MixPlaybackTests: XCTestCase {
     let store = try Store(directory: dir, memory: true)
     var songs = [Song]()
     for bpm in [120.0, 124, 128] {
-      let url = dir.appending(path: "continuous-\(bpm).wav")
+      let ext = bpm == 124 ? "m4a" : "wav"
+      let url = dir.appending(path: "continuous-\(bpm).\(ext)")
       try write(bpm, to: url, seconds: bpm == 124 ? 32 : 18)
       songs.append(try await store.install(url))
     }
