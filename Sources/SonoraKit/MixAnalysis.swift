@@ -181,9 +181,11 @@ struct MixPlan: Sendable {
       let room = min(limit, a.cue - earliest, (nextLength / 2 - b.cue) / ratio)
       // Prefer complete four- or eight-bar phrases. Short songs and seeks
       // can still use fewer bars without truncating a beat.
+      let reliable = min(a.confidence, b.confidence) >= 0.5 && abs(ratio - 1) <= 0.08
+      let cap: Double = blend ? 18 : reliable ? 16 : 12
       for bars in [8, 4, 3, 2, 1] {
         let duration = Double(bars) * bar
-        guard duration <= room, duration <= (blend ? 18 : 12),
+        guard duration <= room, duration <= cap,
           bars != 1 || room < 4
         else { continue }
         let plan = Self(
@@ -272,7 +274,7 @@ struct MixPlan: Sendable {
         let room = min(
           a.boundary - earliest, length - a.boundary - 3,
           lift ? (b.boundary - into.edge.audible) / ratio : 8)
-        let cap = style == .blend ? 8.0 : style == .exchange ? 6.0 : 4.0
+        let cap = style == .pivot ? 4.0 : 8.0
         let half = floor(min(room, cap) / bar) * bar
         guard half >= 2.5 else { continue }
         let pickup = b.boundary - half * ratio

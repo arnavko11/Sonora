@@ -7,18 +7,25 @@ import XCTest
 final class MixPlaybackTests: XCTestCase {
   // Write actual PCM files and import them via the same path as the library.
   private func write(
-    _ bpm: Double, to url: URL, seconds: Int = 18, level: (Double) -> Float = { _ in 1 }
+    _ bpm: Double, to url: URL, seconds: Int = 18, minorRoot: Double? = nil,
+    level: (Double) -> Float = { _ in 1 }
   ) throws {
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
     let frames = AVAudioFrameCount(48000 * seconds)
     let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     pcm.frameLength = frames
     let samples = try XCTUnwrap(pcm.floatChannelData)[0]
+    let root = (minorRoot ?? 0) * 2 * Double.pi
+    let third = root * exp2(3.0 / 12)
+    let fifth = root * exp2(7.0 / 12)
     for i in 0..<Int(frames) {
       let t = Double(i) / 48000
       let beat = (t - 0.2).truncatingRemainder(dividingBy: 60 / bpm)
       let kick = beat < 0 ? 0 : 0.5 * exp(-20 * beat) * sin(2 * .pi * 80 * beat)
-      let chord = sin(1643.85 * t) + sin(2071.1 * t) + sin(2463.0 * t)
+      let chord =
+        minorRoot == nil
+        ? sin(1643.85 * t) + sin(2071.1 * t) + sin(2463.0 * t)
+        : sin(root * t) + sin(third * t) + sin(fifth * t)
       samples[i] = Float(kick + 0.08 * chord) * level(t)
     }
     try AVAudioFile(forWriting: url, settings: format.settings).write(from: pcm)
@@ -161,6 +168,52 @@ final class MixPlaybackTests: XCTestCase {
     print(
       "AutoMix overlap \(plan.overlap)s, max drift \(maxDrift)s, last outgoing position \(lastOutgoing) of \(a.duration)s, incoming at \(player.position)s"
     )
+  }
+
+  // Steady G minor and B-flat minor triads with kicks. Different keys
+  // should change the EQ strategy without forcing a one-bar cut.
+  @MainActor func testLiveEightBarExchangeAcrossKeys() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    let first = dir.appending(path: "g-minor.wav")
+    let second = dir.appending(path: "bb-minor.wav")
+    try write(137, to: first, seconds: 64, minorRoot: 196)
+    try write(132, to: second, seconds: 64, minorRoot: 233.082)
+    let a = try await store.install(first)
+    let b = try await store.install(second)
+    let out = try await MixAnalyzer.shared.analyze(store.file(a), intro: false)
+    let into = try await MixAnalyzer.shared.analyze(store.file(b), intro: true)
+    XCTAssertEqual(out.edge.key, 6)
+    XCTAssertEqual(into.edge.key, 3)
+    let player = Player(store, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+    defer { player.pause() }
+    player.autoMix = true
+    player.play([a, b], at: a.id)
+    player.seek(41)
+    let mix = try XCTUnwrap(player.mix)
+    var maxDrift = 0.0
+    var overlapStart: Date?
+    for _ in 0..<300 {
+      try await Task.sleep(for: .milliseconds(100))
+      if player.queue.index == 1 { break }
+      guard let plan = mix.plan, mix.active, mix.incoming.volume > 0.02 else { continue }
+      if overlapStart == nil { overlapStart = Date() }
+      let error =
+        mix.incoming.currentTime().seconds - plan.cue - (mix.outgoingTime - plan.start) * plan.ratio
+      maxDrift = max(maxDrift, abs(error))
+      XCTAssertEqual(mix.outgoingSpeed * 137, 134.48, accuracy: 0.1)
+      XCTAssertEqual(mix.incoming.rate * 132, 134.48, accuracy: 0.1)
+    }
+    let elapsed = Date().timeIntervalSince(try XCTUnwrap(overlapStart))
+    let plan = try XCTUnwrap(mix.plan)
+    XCTAssertEqual(plan.style, .exchange)
+    XCTAssertEqual(plan.duration * out.edge.bpm / 60, 32, accuracy: 0.01)
+    XCTAssertEqual(elapsed, plan.overlap, accuracy: 0.8)
+    XCTAssertLessThan(maxDrift, 0.10)
+    XCTAssertTrue(mix.renderedEQ)
+    XCTAssertEqual(player.song?.id, b.id)
+    print("AutoMix 137 to 132 BPM, observed overlap \(elapsed)s, max drift \(maxDrift)s")
   }
 
   @MainActor func testLiveOverlapAndHandoff() async throws {
