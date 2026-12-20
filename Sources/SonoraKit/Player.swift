@@ -5,8 +5,9 @@ import SwiftUI
 
 @MainActor @Observable final class Player {
   let store: Store
-  @ObservationIgnored private var startup: Task<Void, Never>?
-  @ObservationIgnored private var engine = AVPlayer()
+  @ObservationIgnored let output: AudioOutput
+  @ObservationIgnored private var engine: Deck
+  @ObservationIgnored private var loaded = false
   @ObservationIgnored private(set) var mix: AutoMix?
   @ObservationIgnored private var recovery: (rate: Double, step: Int)?
   @ObservationIgnored private var ramp: Task<Void, Never>?
@@ -17,9 +18,7 @@ import SwiftUI
       prepareNext()
     }
   }
-  private var observer: Any?
-  private var end: NSObjectProtocol?
-  private var failure: NSObjectProtocol?
+  @ObservationIgnored private var observer: Task<Void, Never>?
   private var audioEvents: [NSObjectProtocol] = []
   private var resumeAfterInterruption = false
   private var commands: [(MPRemoteCommand, Any)] = []
@@ -43,6 +42,9 @@ import SwiftUI
   private(set) var position: Double = 0
   let defaults: UserDefaults
   init(_ store: Store, defaults: UserDefaults = .standard) {
+    let output = AudioOutput()
+    self.output = output
+    engine = output.first
     self.store = store
     self.defaults = defaults
     autoMix = defaults.bool(forKey: "autoMix")
@@ -52,7 +54,6 @@ import SwiftUI
       queue = saved
       position = saved.position
     }
-    observeTime()
     #if os(iOS)
       try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
       let notifications = NotificationCenter.default
@@ -117,16 +118,15 @@ import SwiftUI
       ))
   }
   private func observeTime() {
-    observer = engine.addPeriodicTimeObserver(
-      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-    ) { [weak self, weak engine] time in
-      MainActor.assumeIsolated {
-        guard let self, let engine, engine === self.engine, time.seconds.isFinite, self.engine.currentItem != nil else { return }
-        let save = Int(self.position) != Int(time.seconds)
-        self.position = max(0, time.seconds)
-        if self.playing {
-          self.mix?.tick(time.seconds)
-        }
+    observer?.cancel()
+    observer = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        guard let self, self.playing else { return }
+        let time = self.engine.seconds
+        let save = Int(self.position) != Int(time)
+        self.position = time
+        self.mix?.tick(time)
         if save { self.persist() }
       }
     }
@@ -152,8 +152,9 @@ import SwiftUI
   private func prepareNext() {
     mix?.cancel()
     mix = nil
-    guard autoMix, engine.currentItem != nil, let song, let next = nextSong else { return }
-    mix = AutoMix(outgoing: engine, from: store.file(song), to: store.file(next),
+    guard autoMix, loaded, let song, let next = nextSong else { return }
+    let standby = engine === output.first ? output.second : output.first
+    mix = AutoMix(outgoing: engine, incoming: standby, from: store.file(song), to: store.file(next),
                   song: song, next: next, volume: volume, position: position,
                   steadyOutgoing: bluetoothOutput) { [weak self] in self?.handoff() }
   }
@@ -167,20 +168,16 @@ import SwiftUI
   }
 
   private func handoff() {
-    guard let mix, let plan = mix.plan, mix.canPromote, nextSong?.id == mix.id,
-          let item = mix.incoming.currentItem, item.status == .readyToPlay else {
+    guard let mix, let plan = mix.plan, mix.canPromote, nextSong?.id == mix.id else {
       step(1, ended: true)
       return
     }
     mix.promote()
-    if let observer { engine.removeTimeObserver(observer) }
     engine = mix.incoming
     self.mix = nil
-    observeTime()
-    watch(item)
+    watch()
     _ = queue.step(1, ended: true)
-    let elapsed = item.currentTime().seconds
-    position = elapsed.isFinite ? elapsed : plan.cue + plan.duration * plan.ratio
+    position = engine.seconds
     recovery = plan.rate == 1 ? nil : (plan.rate, 0)
     restoreTempo()
     recordPlay(mix.id)
@@ -188,8 +185,7 @@ import SwiftUI
     prepareNext()
   }
 
-  // Rate changes themselves trigger AVPlayer time observations. Drive the
-  // ramp independently so a rate update cannot recursively trigger another.
+  // Change only the pitch unit. The device and its clock keep running.
   private func restoreTempo() {
     ramp?.cancel()
     guard let recovery, playing else { return }
@@ -199,7 +195,7 @@ import SwiftUI
         guard let self, !Task.isCancelled, self.playing else { return }
         let t = Double(step) / 24
         let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
-        self.engine.playImmediately(atRate: Float(rate))
+        self.engine.rate = Float(rate)
         self.recovery = step == 24 ? nil : (recovery.rate, step)
       }
       self?.announce()
@@ -266,51 +262,33 @@ import SwiftUI
     load()
   }
   private func load() {
-    startup?.cancel()
-    startup = nil
     resetMix()
     guard let song else {
-      engine.replaceCurrentItem(with: nil)
+      engine.stop()
+      loaded = false
       pause()
       return
     }
-    let item = AVPlayerItem(url: store.file(song))
-    engine.automaticallyWaitsToMinimizeStalling = !autoMix
-    if autoMix {
-      engine.pause()
-      item.audioTimePitchAlgorithm = .timeDomain
-      startup = Task { [weak self] in
-        _ = await AutoMix.attach(to: item)
-        guard !Task.isCancelled, let self, self.engine.currentItem === item else { return }
-        self.startup = nil
-        if self.playing { self.resume() }
-      }
-    }
-    engine.replaceCurrentItem(with: item)
-    watch(item)
-    if position > 0 { seek(position) } else { prepareNext() }
+    engine.load(store.file(song), at: position)
+    engine.volume = Float(volume)
+    loaded = true
+    watch()
+    prepareNext()
     resume()
     recordPlay(song.id)
   }
 
-  private func watch(_ item: AVPlayerItem) {
-    if let end { NotificationCenter.default.removeObserver(end) }
-    if let failure { NotificationCenter.default.removeObserver(failure) }
-    end = NotificationCenter.default.addObserver(
-      forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-    ) { [weak self, weak item] _ in
-      Task { @MainActor in
-        guard let self, let item, self.engine.currentItem === item else { return }
-        if self.mix?.active == true { self.handoff() } else { self.step(1, ended: true) }
-      }
-    }
-    failure = NotificationCenter.default.addObserver(
-      forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
-    ) { [weak self, weak item] _ in
-      Task { @MainActor in
-        guard let self, let item, self.engine.currentItem === item else { return }
+  private func watch() {
+    engine.onEnd = { [weak self, weak engine] in
+      guard let self, let engine, self.engine === engine else { return }
+      if engine.failed {
         self.pause()
+        self.loaded = false
         self.store.error = Problem.invalid.localizedDescription
+      } else if self.mix?.canPromote == true {
+        self.handoff()
+      } else {
+        self.step(1, ended: true)
       }
     }
   }
@@ -352,10 +330,9 @@ import SwiftUI
     queue.ids.removeAll { store.library.songs[$0] == nil }
     queue.index = min(before, max(0, queue.ids.count - 1))
     if queue.current != id {
-      startup?.cancel()
-      startup = nil
       resetMix()
-      engine.replaceCurrentItem(with: nil)
+      engine.stop()
+      loaded = false
       position = 0
       pause()
     }
@@ -364,24 +341,25 @@ import SwiftUI
   func toggle() { playing ? pause() : resume() }
   func resume() {
     guard song != nil else { return }
-    guard engine.currentItem != nil else {
+    guard loaded else {
       load()
       return
     }
     #if os(iOS)
       if !playing { try? AVAudioSession.sharedInstance().setActive(true) }
     #endif
-    if startup != nil {
-      playing = true
-      persist()
+    do { try output.start() } catch {
+      playing = false
+      store.error = error.localizedDescription
       return
     }
     if let recovery {
       let t = Double(recovery.step) / 24
-      engine.playImmediately(atRate: Float(recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)))
+      engine.rate = Float(recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t))
     } else {
-      engine.play()
+      engine.rate = 1
     }
+    observeTime()
     playing = true
     restoreTempo()
     mix?.resume()
@@ -391,6 +369,8 @@ import SwiftUI
     ramp?.cancel()
     mix?.pause()
     engine.pause()
+    observer?.cancel()
+    output.graph.pause()
     playing = false
     announce()
     saveHistory()
@@ -398,7 +378,12 @@ import SwiftUI
   func seek(_ seconds: Double) {
     resetMix()
     position = min(max(0, seconds), song?.duration ?? 0)
-    engine.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+    if loaded, let song {
+      engine.load(store.file(song), at: position)
+      engine.volume = Float(volume)
+      watch()
+      if playing { engine.rate = 1 }
+    }
     prepareNext()
     announce()
   }

@@ -2,7 +2,7 @@
 import PackageDescription
 
 var targets: [Target] = [
-  .target(name: "CAutoMix", linkerSettings: [.linkedFramework("MediaToolbox", .when(platforms: [.iOS, .macOS]))]),
+  .target(name: "CAutoMix"),
   .target(name: "SonoraCore"),
   .testTarget(name: "SonoraCoreTests", dependencies: ["SonoraCore", "CAutoMix"]),
 ]

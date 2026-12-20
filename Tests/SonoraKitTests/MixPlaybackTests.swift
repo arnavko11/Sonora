@@ -166,7 +166,7 @@ final class MixPlaybackTests: XCTestCase {
       if mix.active && mix.incoming.volume > 0.1 && mix.incoming.volume < 0.95 {
         sawOverlap = true
         let expected = plan.cue + (mix.outgoingTime - plan.start) * plan.ratio
-        maxDrift = max(maxDrift, abs(mix.incoming.currentTime().seconds - expected))
+        maxDrift = max(maxDrift, abs(mix.incoming.seconds - expected))
         samples += 1
         XCTAssertEqual(mix.outgoingSpeed * 120, mix.incoming.rate * 124, accuracy: 0.15)
       }
@@ -225,7 +225,7 @@ final class MixPlaybackTests: XCTestCase {
       guard let plan = mix.plan, mix.active, mix.incoming.volume > 0.02 else { continue }
       if overlapStart == nil { overlapStart = Date() }
       let error =
-        mix.incoming.currentTime().seconds - plan.cue - (mix.outgoingTime - plan.start) * plan.ratio
+        mix.incoming.seconds - plan.cue - (mix.outgoingTime - plan.start) * plan.ratio
       maxDrift = max(maxDrift, abs(error))
       XCTAssertEqual(mix.outgoingSpeed * 137, 134.48, accuracy: 0.1)
       XCTAssertEqual(mix.incoming.rate * 132, 134.48, accuracy: 0.1)
@@ -293,7 +293,7 @@ final class MixPlaybackTests: XCTestCase {
     print("AutoMix startup and queue edits, longest PCM buffer interval \(longest)s")
   }
 
-  @MainActor func testSecondTrackKeepsItsAudioTapWhenThirdIsPrepared() async throws {
+  @MainActor func testSecondTrackKeepsRenderingWhenThirdIsPrepared() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = try Store(directory: dir, memory: true)
@@ -338,6 +338,45 @@ final class MixPlaybackTests: XCTestCase {
     print("AutoMix song two, longest PCM buffer interval \(longest)s")
   }
 
+  @MainActor func testMixerOutputThroughTempoRecovery() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    var songs = [Song]()
+    for bpm in [120.0, 124, 128] {
+      let url = dir.appending(path: "continuous-\(bpm).wav")
+      try write(bpm, to: url, seconds: bpm == 124 ? 32 : 18)
+      songs.append(try await store.install(url))
+    }
+    let player = Player(store, defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+    player.autoMix = true
+    let mixer = player.output.graph.mainMixerNode
+    let meter = OutputMeter()
+    mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in meter.record(buffer) }
+    defer {
+      player.pause()
+      mixer.removeTap(onBus: 0)
+    }
+    player.play(songs, at: songs[0].id)
+    player.seek(11)
+    let first = try XCTUnwrap(player.mix)
+    for _ in 0..<120 where player.queue.index == 0 {
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    XCTAssertEqual(player.queue.index, 1)
+    XCTAssertEqual(first.plan?.matched, true)
+    XCTAssertLessThan(first.incoming.rate, 0.99)
+    let handoff = meter.result
+    XCTAssertGreaterThan(handoff.seconds, 5)
+    try await Task.sleep(for: .seconds(7))
+    let result = meter.result
+    XCTAssertEqual(first.incoming.rate, 1, accuracy: 0.001)
+    XCTAssertEqual(player.queue.index, 1)
+    XCTAssertGreaterThan(result.seconds - handoff.seconds, 6.4)
+    XCTAssertLessThan(result.silence, 0.04)
+    print("AutoMix mixer output \(result.seconds)s, longest silent run \(result.silence)s")
+  }
+
   @MainActor func testBluetoothMixKeepsPlayingWhenIncomingStalls() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -348,11 +387,12 @@ final class MixPlaybackTests: XCTestCase {
     try write(124, to: second)
     let a = try await store.install(first)
     let b = try await store.install(second)
-    let item = AVPlayerItem(url: store.file(a))
-    _ = await AutoMix.attach(to: item)
-    let outgoing = AVPlayer(playerItem: item)
+    let output = AudioOutput()
+    try output.start()
+    defer { output.graph.stop() }
+    let outgoing = output.first
     let mix = AutoMix(
-      outgoing: outgoing, from: store.file(a), to: store.file(b), song: a, next: b,
+      outgoing: outgoing, incoming: output.second, from: store.file(a), to: store.file(b), song: a, next: b,
       volume: 0.8, position: 0, steadyOutgoing: true
     ) { XCTFail("Promoted a stalled player") }
     defer { mix.cancel(); outgoing.pause() }
@@ -361,9 +401,8 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertTrue(plan.matched)
     XCTAssertEqual(plan.outgoingRate, 1)
     XCTAssertEqual(plan.rate, 120.0 / 124, accuracy: 0.002)
-    await outgoing.seek(to: CMTime(seconds: plan.start - 2, preferredTimescale: 48000),
-                        toleranceBefore: .zero, toleranceAfter: .zero)
-    outgoing.play()
+    outgoing.load(store.file(a), at: plan.start - 2)
+    outgoing.rate = 1
     for _ in 0..<120 {
       try await Task.sleep(for: .milliseconds(50))
       mix.tick(mix.outgoingTime)
@@ -410,12 +449,11 @@ final class MixPlaybackTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(100))
       if player.queue.index == 1 { break }
       if mix.active, mix.incoming.volume > 0.15, mix.incoming.volume < 0.95,
-        mix.incoming.currentTime().seconds > 0.5
+        mix.incoming.seconds > 0.5
       {
         overlap = true
         XCTAssertEqual(mix.incoming.rate, Float(120.0 / 124), accuracy: 0.002)
-        XCTAssertNotNil(
-          mix.incoming.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor)
+        XCTAssertTrue(mix.incoming.pitch.engine === player.output.graph)
         player.pause()
         XCTAssertEqual(mix.incoming.rate, 0)
         player.resume()
@@ -459,5 +497,31 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertEqual(player.queue.index, 0)
     player.autoMix = false
     XCTAssertNil(player.mix)
+  }
+}
+
+// Observe actual samples downstream of both pitch units, EQ and gains.
+private final class OutputMeter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var frames = 0, quiet = 0, longest = 0
+  private var rate = 48000.0
+  func record(_ buffer: AVAudioPCMBuffer) {
+    guard let samples = buffer.floatChannelData?[0] else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    rate = buffer.format.sampleRate
+    for i in 0..<Int(buffer.frameLength) {
+      if abs(samples[i]) < 0.00001 {
+        if frames == 0 { continue }
+        quiet += 1
+        longest = max(longest, quiet)
+      } else { quiet = 0 }
+      frames += 1
+    }
+  }
+  var result: (seconds: Double, silence: Double) {
+    lock.lock()
+    defer { lock.unlock() }
+    return (Double(frames) / rate, Double(longest) / rate)
   }
 }

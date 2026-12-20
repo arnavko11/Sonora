@@ -1,37 +1,29 @@
 import AVFoundation
 import CAutoMix
-import MediaToolbox
 import SonoraCore
 
-// The standby AVPlayer becomes the primary player at handoff. Decoding and
-// pitch-preserving time stretch stay in AVFoundation, including in background.
+// Both decks share a running output. Promotion only changes which deck
+// owns the queue position and the end-of-song callback.
 @MainActor final class AutoMix {
   let id: String
   let steadyOutgoing: Bool
-  let incoming: AVPlayer
-  private let outgoing: AVPlayer
-  // Never replace the audio mix of a playing item. It can interrupt the
-  // renderer even if every EQ band is at unity.
-  private var outTap: MTAudioProcessingTap? {
-    outgoing.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor
-  }
-  private var inTap: MTAudioProcessingTap?
+  let incoming: Deck
+  private let outgoing: Deck
   private var preparation: Task<Void, Never>?
   private let nextURL: URL
   private var loading = false
-  private var ready = false
   private var fade: Task<Void, Never>?
   private(set) var plan: MixPlan?
   private(set) var active = false
   private var progress = 0.0
   private var appliedSpeed: Float = 1
   var outgoingSpeed: Float { outgoing.rate }
-  var outgoingTime: Double { outgoing.currentTime().seconds }
+  var outgoingTime: Double { outgoing.seconds }
   private var volume: Double
   private let finish: () -> Void
 
   init(
-    outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double,
+    outgoing: Deck, incoming: Deck, from: URL, to: URL, song: Song, next: Song, volume: Double,
     position: Double, steadyOutgoing: Bool,
     finish: @escaping () -> Void
   ) {
@@ -43,17 +35,16 @@ import SonoraCore
     self.finish = finish
     id = next.id
     nextURL = to
-    incoming = AVPlayer()
+    self.incoming = incoming
     incoming.volume = 0
-    incoming.automaticallyWaitsToMinimizeStalling = false
     let length = song.duration
     let nextLength = next.duration
     preparation = Task(priority: .utility) { [weak self, weak outgoing] in
       let a = try? await MixAnalyzer.shared.analyze(from, intro: false)
       let b = try? await MixAnalyzer.shared.analyze(to, intro: true)
-      guard !Task.isCancelled, let current = outgoing?.currentItem else { return }
+      guard !Task.isCancelled, let current = outgoing else { return }
       // currentTime may still reflect the pre-seek position.
-      let now = max(position, current.currentTime().seconds)
+      let now = max(position, current.seconds)
       let earliest = now + 0.35
       let plan = MixPlan.make(
         out: a, into: b, length: length, nextLength: nextLength,
@@ -69,70 +60,27 @@ import SonoraCore
   private func prepareIfNeeded(at time: Double) {
     guard let plan, !loading, time >= plan.start - plan.leadIn - 2.8 else { return }
     loading = true
-    let item = AVPlayerItem(url: nextURL)
-    item.audioTimePitchAlgorithm = .timeDomain
-    preparation = Task { [weak self] in
-      // Even a plain fade can promote this item into the next EQ blend.
-      let tap = await Self.attach(to: item)
-      guard !Task.isCancelled, let player = self?.incoming else { return }
-      self?.inTap = tap
-      player.replaceCurrentItem(with: item)
-      for _ in 0..<100 {
-        if player.status != .unknown && item.status != .unknown { break }
-        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-      }
-      guard !Task.isCancelled, player.status == .readyToPlay, item.status == .readyToPlay
-      else { return }
-      if plan.cue > 0 {
-        let cue = CMTime(seconds: plan.cue, preferredTimescale: 48000)
-        guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
-          !Task.isCancelled else { return }
-      }
-      guard await player.preroll(atRate: Float(plan.rate)), !Task.isCancelled else { return }
-      self?.ready = true
-    }
-  }
-
-  static func attach(to item: AVPlayerItem) async -> MTAudioProcessingTap? {
-    if let tap = item.audioMix?.inputParameters.first?.audioTapProcessor { return tap }
-    guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
-      !Task.isCancelled, let tap = am_create_tap()
-    else { return nil }
-    let params = AVMutableAudioMixInputParameters(track: track)
-    params.audioTapProcessor = tap
-    let mix = AVMutableAudioMix()
-    mix.inputParameters = [params]
-    item.audioMix = mix
-    return tap
+    incoming.load(nextURL, at: plan.cue)
+    incoming.pitch.rate = Float(plan.rate)
+    incoming.volume = 0
   }
 
   var outgoingVolume: Float { outgoing.volume }
-  var outgoingSignalBuffers: UInt64 { outTap.map { am_signal_buffers($0) } ?? 0 }
-  var incomingSignalBuffers: UInt64 { inTap.map { am_signal_buffers($0) } ?? 0 }
-
+  var outgoingSignalBuffers: UInt64 { outgoing.signal }
+  var incomingSignalBuffers: UInt64 { incoming.signal }
   private var incomingPlaying: Bool {
-    guard let plan, incoming.timeControlStatus == .playing,
-      incoming.currentTime().seconds > plan.cue,
-      inTap == nil || incomingSignalBuffers > 0 else { return false }
-    return true
+    incoming.rate > 0 && incoming.signal > 0 && !incoming.failed
   }
 
   var canPromote: Bool { active && progress > 0 && incomingPlaying }
 
-  var renderedEQ: Bool {
-    guard let outTap, let inTap else { return false }
-    return am_filtered(outTap) != 0 && am_filtered(inTap) != 0
-  }
+  var renderedEQ: Bool { outgoing.filtered && incoming.filtered }
 
   func setVolume(_ value: Double) {
     volume = value
-    let outTap = self.outTap
-    let style: MixPlan.Style = outTap != nil && inTap != nil ? (plan?.style ?? .fade) : .fade
-    let (a, b) = Self.gains(at: Float(progress), style: style)
-    outgoing.volume = Float(value) * a.gain
-    incoming.volume = Float(value) * b.gain
-    if let outTap { am_eq(outTap, a) }
-    if let inTap { am_eq(inTap, b) }
+    let (a, b) = Self.gains(at: Float(progress), style: plan?.style ?? .fade)
+    outgoing.apply(a, volume: value)
+    incoming.apply(b, volume: value)
   }
 
   // The player already applies the overall crossfade. Normalize each
@@ -159,96 +107,75 @@ import SonoraCore
 
   func tick(_ time: Double) {
     prepareIfNeeded(at: time)
-    guard !active, ready, let plan, time >= plan.start - plan.leadIn - 0.8,
-      incoming.currentItem?.status == .readyToPlay, outgoing.rate > 0
-    else { return }
-    let now = outgoing.currentTime().seconds
-    guard now.isFinite, now < plan.start + plan.duration else { return }
-    // Changing AVPlayer.rate also sends time notifications. Quantize the
-    // ramp and write each step once, even for reentrant callbacks.
-    let remaining = plan.start - now
-    let sample = remaining <= 0.8 ? plan.start : floor(now * 4) / 4
-    let speed = Float(plan.speed(at: sample))
+    guard !active, incoming.ready, let plan, time >= plan.start - plan.leadIn - 0.8,
+      outgoing.rate > 0, time < plan.start + plan.duration else { return }
+    let remaining = plan.start - outgoing.seconds
+    let speed = Float(plan.speed(at: remaining <= 0.8 ? plan.start : outgoing.seconds))
     if speed != appliedSpeed {
       appliedSpeed = speed
-      outgoing.playImmediately(atRate: speed)
+      outgoing.rate = speed
     }
     guard remaining <= 0.6 else { return }
-    let lead = max(0.04, remaining / plan.outgoingRate)
-    let host = CMClockGetTime(CMClockGetHostTimeClock())
-    let when = CMTimeAdd(host, CMTime(seconds: lead, preferredTimescale: 1_000_000))
-    let cue = plan.cue + max(0, lead - remaining / plan.outgoingRate) * plan.rate
+    // A late seek or slow decode must not start a badly misaligned mix.
+    guard remaining >= -0.15 else { cancel(); return }
     active = true
     setVolume(volume)
-    // Retain the prerolled buffers unless a late tick needs a different cue.
-    let target: CMTime = cue == plan.cue ? .invalid : CMTime(seconds: cue, preferredTimescale: 48000)
-    incoming.setRate(Float(plan.rate), time: target, atHostTime: when)
     runFade()
   }
 
   private func runFade() {
     fade?.cancel()
     fade = Task { [weak self] in
-      // A resume starts a fresh observation window. AVPlayer may still
-      // report .paused on the first few ticks after playImmediately.
-      var waitingSince: Double?
       while !Task.isCancelled {
-        guard self?.advance(waitingSince: &waitingSince) == true else { return }
-        do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+        guard let delay = self?.advance() else { return }
+        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
       }
     }
   }
 
-  private func advance(waitingSince: inout Double?) -> Bool {
-    guard let plan else { return false }
-    let time = outgoing.currentTime().seconds
-    guard time.isFinite else { return true }
-    // The outgoing clock alone cannot tell us whether the second player
-    // started. Keep full gain during startup and abandon a missed beat
-    // instead of fading to a stalled item or promoting it at end of file.
-    let elapsed = time - plan.start
-    let incomingElapsed = (incoming.currentTime().seconds - plan.cue) / plan.ratio
-    if incoming.currentItem?.status == .failed {
-      cancel()
-      return false
+  private var started = false
+  private func advance() -> Int? {
+    guard let plan else { return nil }
+    let elapsed = outgoing.seconds - plan.start
+    if elapsed < 0 { return 5 }
+    if !started {
+      started = true
+      incoming.rate = Float(plan.rate)
     }
-    guard elapsed > 0 else { return true }
-    guard incomingPlaying, incomingElapsed >= elapsed - 0.5 else {
-      let since = waitingSince ?? time
-      waitingSince = since
-      if time - since < 0.35 { return true }
+    let incomingElapsed = (incoming.seconds - plan.cue) / plan.ratio
+    if incoming.failed || incoming.rate == 0 || elapsed - incomingElapsed > 0.35 ||
+      (!incomingPlaying && elapsed > 0.5) {
       cancel()
-      return false
+      return nil
     }
-    waitingSince = nil
+    guard incomingPlaying else { return 10 }
     progress = min(1, elapsed / plan.duration)
     setVolume(volume)
     if progress >= 1 {
       finish()
-      return false
+      return nil
     }
-    return true
+    return 25
   }
 
   func pause() {
     guard active else { return }
     fade?.cancel()
     incoming.pause()
-    if progress == 0 { active = false }
+    if !started { active = false }
   }
 
   func resume() {
     if appliedSpeed != 1 { outgoing.rate = appliedSpeed }
     guard active, let plan else { return }
-    incoming.playImmediately(atRate: Float(plan.rate))
+    incoming.rate = Float(plan.rate)
     runFade()
   }
 
   func cancel() {
     preparation?.cancel()
     fade?.cancel()
-    incoming.cancelPendingPrerolls()
-    incoming.pause()
+    incoming.stop()
     active = false
     plan = nil
     if appliedSpeed != 1 && outgoing.rate != 0 { outgoing.rate = 1 }
@@ -259,7 +186,7 @@ import SonoraCore
 
   func promote() {
     fade?.cancel()
-    outgoing.pause()
+    outgoing.stop()
     progress = 1
     setVolume(volume)
   }

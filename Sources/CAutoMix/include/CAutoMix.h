@@ -22,20 +22,20 @@ typedef struct {
     float gain, low, mid, high;
 } AMGain;
 AMGain am_gain(float progress, int32_t incoming, int32_t swap);
-#ifdef __cplusplus
-}
-#endif
 
-#ifdef __APPLE__
-#include <MediaToolbox/MTAudioProcessingTap.h>
-#ifdef __cplusplus
-extern "C" {
-#endif
-MTAudioProcessingTapRef _Nullable am_create_tap(void) CF_RETURNS_RETAINED;
-int32_t am_filtered(MTAudioProcessingTapRef _Nonnull tap);
-uint64_t am_signal_buffers(MTAudioProcessingTapRef _Nonnull tap);
-void am_eq(MTAudioProcessingTapRef _Nonnull tap, AMGain gain);
+// Single producer (decoder) and single consumer (audio render thread).
+typedef struct AMStream AMStream;
+AMStream *am_stream_create(void);
+void am_stream_destroy(AMStream *stream);
+void am_reset(AMStream *stream);
+int32_t am_space(AMStream *stream);
+void am_write(AMStream *stream, const float *left, const float *right, int32_t frames);
+int32_t am_render(AMStream *stream, float *left, float *right, int32_t frames);
+void am_play(AMStream *stream, int32_t playing);
+uint64_t am_position(AMStream *stream);
+uint64_t am_signal_buffers(AMStream *stream);
+int32_t am_filtered(AMStream *stream);
+void am_eq(AMStream *stream, AMGain gain);
 #ifdef __cplusplus
 }
-#endif
 #endif
