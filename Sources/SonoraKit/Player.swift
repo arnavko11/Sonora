@@ -5,6 +5,7 @@ import SwiftUI
 
 @MainActor @Observable final class Player {
   let store: Store
+  @ObservationIgnored private var startup: Task<Void, Never>?
   @ObservationIgnored private var engine = AVPlayer()
   @ObservationIgnored private(set) var mix: AutoMix?
   @ObservationIgnored private var recovery: (rate: Double, step: Int)?
@@ -220,6 +221,40 @@ import SwiftUI
     snapshot.position = position
     defaults.set(try? JSONEncoder().encode(snapshot), forKey: "queue")
   }
+  func enqueue(_ songs: [Song], next: Bool) {
+    let insertion = next && queue.current != nil ? queue.index + 1 : queue.ids.count
+    queue.ids.insert(contentsOf: songs.map(\.id), at: insertion)
+    persist()
+  }
+
+  // List offsets start at the first upcoming song. Use positions so that
+  // separate occurrences of the same song can be moved independently.
+  func moveUpcoming(_ offsets: IndexSet, to destination: Int) {
+    let start = queue.index + 1
+    guard queue.current != nil, let last = offsets.last, last < queue.ids.count - start,
+      (0...(queue.ids.count - start)).contains(destination) else { return }
+    queue.ids.move(fromOffsets: IndexSet(offsets.map { start + $0 }), toOffset: start + destination)
+    persist()
+  }
+
+  func removeUpcoming(_ offsets: IndexSet) {
+    let start = queue.index + 1
+    guard queue.current != nil, let last = offsets.last, last < queue.ids.count - start else { return }
+    queue.ids.remove(atOffsets: IndexSet(offsets.map { start + $0 }))
+    persist()
+  }
+
+  func shuffleUpcoming() {
+    guard queue.current != nil else { return }
+    queue.ids[(queue.index + 1)...].shuffle()
+    persist()
+  }
+
+  func cycleRepeat() {
+    queue.mode = queue.mode == .off ? .all : queue.mode == .all ? .one : .off
+    persist()
+  }
+
   func play(_ songs: [Song], at id: String, shuffle: Bool = false) {
     queue.ids = songs.map(\.id)
     if shuffle { queue.ids.shuffle() }
@@ -231,6 +266,8 @@ import SwiftUI
     load()
   }
   private func load() {
+    startup?.cancel()
+    startup = nil
     resetMix()
     guard let song else {
       engine.replaceCurrentItem(with: nil)
@@ -238,7 +275,16 @@ import SwiftUI
       return
     }
     let item = AVPlayerItem(url: store.file(song))
-    if autoMix { item.audioTimePitchAlgorithm = .timeDomain }
+    if autoMix {
+      engine.pause()
+      item.audioTimePitchAlgorithm = .timeDomain
+      startup = Task { [weak self] in
+        _ = await AutoMix.attach(to: item)
+        guard !Task.isCancelled, let self, self.engine.currentItem === item else { return }
+        self.startup = nil
+        if self.playing { self.resume() }
+      }
+    }
     engine.replaceCurrentItem(with: item)
     watch(item)
     if position > 0 { seek(position) } else { prepareNext() }
@@ -305,6 +351,8 @@ import SwiftUI
     queue.ids.removeAll { store.library.songs[$0] == nil }
     queue.index = min(before, max(0, queue.ids.count - 1))
     if queue.current != id {
+      startup?.cancel()
+      startup = nil
       resetMix()
       engine.replaceCurrentItem(with: nil)
       position = 0
@@ -322,6 +370,11 @@ import SwiftUI
     #if os(iOS)
       if !playing { try? AVAudioSession.sharedInstance().setActive(true) }
     #endif
+    if startup != nil {
+      playing = true
+      persist()
+      return
+    }
     if let recovery {
       let t = Double(recovery.step) / 24
       engine.playImmediately(atRate: Float(recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)))

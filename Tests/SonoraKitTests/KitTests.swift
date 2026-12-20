@@ -70,6 +70,38 @@ final class KitTests: XCTestCase {
     XCTAssertEqual(try JSONDecoder().decode(Queue.self, from: data).position, 23)
   }
 
+  @MainActor func testEditingUpcomingOnlyChangesQueuedOccurrences() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try Store(directory: root, memory: true)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    let player = Player(store, defaults: defaults)
+    let a = Song(id: "a", ext: "wav", bytes: 1, title: "A")
+    let b = Song(id: "b", ext: "wav", bytes: 1, title: "B")
+    store.library.insert(a)
+    store.library.insert(b)
+    player.queue.ids = ["history", "a", "b", "a", "b"]
+    player.queue.index = 1
+    player.queue.mode = .all
+    player.moveUpcoming([0], to: 3)
+    XCTAssertEqual(player.queue.ids, ["history", "a", "a", "b", "b"])
+    player.removeUpcoming([0, 2])
+    XCTAssertEqual(player.queue.ids, ["history", "a", "b"])
+    player.enqueue([b, a], next: true)
+    player.enqueue([a], next: false)
+    XCTAssertEqual(player.queue.ids, ["history", "a", "b", "a", "b", "a"])
+    player.removeUpcoming([99])
+    player.moveUpcoming([0], to: 100)
+    let saved = try JSONDecoder().decode(Queue.self, from: XCTUnwrap(defaults.data(forKey: "queue")))
+    XCTAssertEqual(saved.ids, player.queue.ids)
+    XCTAssertEqual(saved.index, 1)
+    XCTAssertEqual(saved.mode, .all)
+    player.removeUpcoming(IndexSet(integersIn: 0..<4))
+    XCTAssertEqual(player.queue.ids, ["history", "a"])
+    XCTAssertEqual(player.song?.id, "a")
+    XCTAssertNotNil(store.library.songs["b"])
+  }
+
   @MainActor func testRapidQueueStepsAndHistory() async throws {
     let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

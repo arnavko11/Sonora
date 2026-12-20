@@ -10,7 +10,11 @@ import SonoraCore
   let steadyOutgoing: Bool
   let incoming: AVPlayer
   private let outgoing: AVPlayer
-  private var outTap: MTAudioProcessingTap?
+  // Never replace the audio mix of a playing item. It can interrupt the
+  // renderer even if every EQ band is at unity.
+  private var outTap: MTAudioProcessingTap? {
+    outgoing.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor
+  }
   private var inTap: MTAudioProcessingTap?
   private var preparation: Task<Void, Never>?
   private var fade: Task<Void, Never>?
@@ -51,13 +55,10 @@ import SonoraCore
       let plan = MixPlan.make(
         out: a, into: b, length: length, nextLength: nextLength,
         earliest: earliest, steadyOutgoing: steadyOutgoing)
-      if plan.usesEQ {
-        let outTap = await Self.attach(to: current)
-        let inTap = await Self.attach(to: item)
-        guard !Task.isCancelled else { return }
-        self?.outTap = outTap
-        self?.inTap = inTap
-      }
+      // Even a plain fade can promote this item into the next EQ blend.
+      let tap = await Self.attach(to: item)
+      guard !Task.isCancelled else { return }
+      self?.inTap = tap
       // Cached analysis can finish before AVPlayer has opened the file.
       // A seek to zero can also complete while status is still unknown.
       guard let player = self?.incoming else { return }
@@ -77,7 +78,7 @@ import SonoraCore
     }
   }
 
-  private static func attach(to item: AVPlayerItem) async -> MTAudioProcessingTap? {
+  static func attach(to item: AVPlayerItem) async -> MTAudioProcessingTap? {
     if let tap = item.audioMix?.inputParameters.first?.audioTapProcessor { return tap }
     guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
       !Task.isCancelled, let tap = am_create_tap()

@@ -123,11 +123,19 @@ struct PhonePlayer: View {
             }.accessibilityLabel("Close player")
               .simultaneousGesture(closeDrag)
             Spacer(minLength: 6)
-            display(song).frame(width: edge, height: edge)
-              .simultaneousGesture(closeDrag, isEnabled: panel == 0 && height >= edge + 320)
-              .animation(model.expanded && !reduceMotion ? .easeInOut(duration: 0.18) : nil, value: panel)
-            Spacer(minLength: 22)
-            details(song)
+            if panel == 2 {
+              HStack(spacing: 12) {
+                Cover(song: song, radius: 8).frame(width: 56, height: 56)
+                details(song)
+              }.padding(.bottom, 10)
+              PlayingNext().frame(height: max(220, height - 322))
+            } else {
+              display(song).frame(width: edge, height: edge)
+                .simultaneousGesture(closeDrag, isEnabled: panel == 0 && height >= edge + 320)
+                .animation(model.expanded && !reduceMotion ? .easeInOut(duration: 0.18) : nil, value: panel)
+              Spacer(minLength: 22)
+              details(song)
+            }
             Spacer(minLength: 10)
             PlaybackTimeline(player: player, duration: song.duration)
               .id(song.id)
@@ -181,14 +189,6 @@ struct PhonePlayer: View {
   @ViewBuilder private func display(_ song: Song) -> some View {
     switch panel {
     case 1: LyricsView()
-    case 2:
-      List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
-        Button(model.store.library.songs[id]?.title ?? "Unavailable") {
-          player.queue.index = index
-          player.loadFromStart()
-        }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
-          .listRowBackground(Color.clear)
-      }.listStyle(.plain).scrollContentBackground(.hidden)
     default:
       Cover(song: song, radius: 11)
         .shadow(color: .black.opacity(0.32), radius: 26, y: 16)
@@ -209,14 +209,10 @@ struct PhonePlayer: View {
       }.frame(width: 44, height: 44)
       Menu {
         Button("Shuffle remaining songs", systemImage: "shuffle") {
-          if player.queue.index + 1 < player.queue.ids.count {
-            player.queue.ids[(player.queue.index + 1)...].shuffle()
-            player.persist()
-          }
+          player.shuffleUpcoming()
         }
         Button("Repeat: " + player.queue.mode.rawValue, systemImage: "repeat") {
-          player.queue.mode = player.queue.mode == .off ? .all : player.queue.mode == .all ? .one : .off
-          player.persist()
+          player.cycleRepeat()
         }
         Button("Look up lyrics", systemImage: "quote.bubble") { model.store.lookup(song) }
       } label: {

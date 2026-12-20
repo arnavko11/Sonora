@@ -204,10 +204,8 @@ struct Actions: View {
     Button(song.favorite ? "Remove Favorite" : "Favorite", systemImage: "heart") {
       model.favorite(song)
     }
-    Button("Play Later", systemImage: "text.append") {
-      model.player.queue.ids.append(song.id)
-      model.player.persist()
-    }
+    Button("Play Next", systemImage: "text.insert") { model.player.enqueue([song], next: true) }
+    Button("Play Last", systemImage: "text.append") { model.player.enqueue([song], next: false) }
     Menu("Add to Playlist") {
       ForEach(model.store.library.lists.filter { !$0.synced }) { list in
         Button(list.name) {

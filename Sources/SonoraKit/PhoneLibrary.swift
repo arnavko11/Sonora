@@ -252,12 +252,12 @@ private struct PhoneAlbum: View {
               Label("Play", systemImage: "play.fill").font(.headline)
                 .foregroundStyle(.black).frame(width: 160, height: 48).background(.white, in: Capsule())
             }
-            Button {
-              model.player.queue.ids.append(contentsOf: tracks.map(\.id))
-              model.player.persist()
+            Menu {
+              Button("Play Next", systemImage: "text.insert") { model.player.enqueue(tracks, next: true) }
+              Button("Play Last", systemImage: "text.append") { model.player.enqueue(tracks, next: false) }
             } label: {
               Image(systemName: "text.append").frame(width: 48, height: 48).glass(24)
-            }.accessibilityLabel("Play later")
+            }.accessibilityLabel("Add album to queue")
           }.padding(.vertical, 14)
           Divider()
           ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in

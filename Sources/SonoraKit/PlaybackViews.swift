@@ -134,12 +134,7 @@ struct NowPlaying: View {
             } else if panel == 1 {
               LyricsView()
             } else {
-              List(Array(player.queue.ids.enumerated()), id: \.offset) { index, id in
-                Button(model.store.library.songs[id]?.title ?? "Unavailable") {
-                  player.queue.index = index
-                  player.loadFromStart()
-                }.foregroundStyle(index == player.queue.index ? Color.pink : .white)
-              }.scrollContentBackground(.hidden)
+              PlayingNext()
             }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
           VStack(spacing: 18 * scale) {
@@ -168,15 +163,10 @@ struct NowPlaying: View {
             Transport(scale: scale).padding(16 * scale).glass(50)
             HStack(spacing: 20) {
               Button("Shuffle", systemImage: "shuffle") {
-                if player.queue.index + 1 < player.queue.ids.count {
-                  player.queue.ids[(player.queue.index + 1)...].shuffle()
-                }
-                player.persist()
+                player.shuffleUpcoming()
               }
               Button("Repeat", systemImage: player.queue.mode == .one ? "repeat.1" : "repeat") {
-                player.queue.mode =
-                  player.queue.mode == .off ? .all : player.queue.mode == .all ? .one : .off
-                player.persist()
+                player.cycleRepeat()
               }.foregroundStyle(player.queue.mode == .off ? Color.white : .pink)
               Spacer()
               Button("Lyrics", systemImage: "quote.bubble") { panel = panel == 1 ? 0 : 1 }

@@ -230,6 +230,53 @@ final class MixPlaybackTests: XCTestCase {
     print("AutoMix 137 to 132 BPM, observed overlap \(elapsed)s, max drift \(maxDrift)s")
   }
 
+  @MainActor func testQueueEditsDuringStartupKeepAudioFlowing() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    var songs = [Song]()
+    for bpm in [120.0, 124, 128] {
+      let url = dir.appending(path: "queue-\(bpm).wav")
+      try write(bpm, to: url)
+      songs.append(try await store.install(url))
+    }
+    let player = Player(store, defaults: defaults)
+    defer { player.pause() }
+    player.autoMix = true
+    player.play(songs, at: songs[0].id)
+    let first = try XCTUnwrap(player.mix)
+    for _ in 0..<100 where first.outgoingTime < 0.1 || first.outgoingSignalBuffers == 0 {
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    XCTAssertGreaterThan(first.outgoingSignalBuffers, 0)
+    let start = first.outgoingTime
+    var buffers = first.outgoingSignalBuffers
+    var last = Date()
+    var longest = 0.0
+    for tick in 0..<80 {
+      if tick == 10 {
+        player.moveUpcoming([1], to: 0)
+        XCTAssertEqual(player.mix?.id, songs[2].id)
+      }
+      if tick == 35 {
+        player.removeUpcoming([0])
+        XCTAssertEqual(player.mix?.id, songs[1].id)
+      }
+      try await Task.sleep(for: .milliseconds(50))
+      let count = first.outgoingSignalBuffers
+      XCTAssertGreaterThanOrEqual(count, buffers)
+      longest = max(longest, Date().timeIntervalSince(last))
+      if count > buffers { last = Date() }
+      buffers = count
+    }
+    XCTAssertNotNil(player.mix?.plan)
+    XCTAssertEqual(player.song?.id, songs[0].id)
+    XCTAssertGreaterThan(first.outgoingTime - start, 3.6)
+    XCTAssertLessThan(longest, 0.6)
+    print("AutoMix startup and queue edits, longest PCM buffer interval \(longest)s")
+  }
+
   @MainActor func testBluetoothMixKeepsPlayingWhenIncomingStalls() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -240,7 +287,9 @@ final class MixPlaybackTests: XCTestCase {
     try write(124, to: second)
     let a = try await store.install(first)
     let b = try await store.install(second)
-    let outgoing = AVPlayer(url: store.file(a))
+    let item = AVPlayerItem(url: store.file(a))
+    _ = await AutoMix.attach(to: item)
+    let outgoing = AVPlayer(playerItem: item)
     let mix = AutoMix(
       outgoing: outgoing, from: store.file(a), to: store.file(b), song: a, next: b,
       volume: 0.8, position: 0, steadyOutgoing: true
