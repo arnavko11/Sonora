@@ -194,9 +194,21 @@ final class MixPlaybackTests: XCTestCase {
     let mix = try XCTUnwrap(player.mix)
     var maxDrift = 0.0
     var overlapStart: Date?
+    var buffers: UInt64 = 0
+    var lastSignal = Date()
+    var longestGap = 0.0
     for _ in 0..<300 {
       try await Task.sleep(for: .milliseconds(100))
       if player.queue.index == 1 { break }
+      // Count non-silent PCM buffers on the louder player, including
+      // the tempo lead-in. Playback clocks alone can advance in silence.
+      let signal = mix.outgoingVolume >= mix.incoming.volume
+        ? mix.outgoingSignalBuffers : mix.incomingSignalBuffers
+      if signal != buffers || mix.plan == nil {
+        buffers = signal
+        lastSignal = Date()
+      }
+      longestGap = max(longestGap, Date().timeIntervalSince(lastSignal))
       guard let plan = mix.plan, mix.active, mix.incoming.volume > 0.02 else { continue }
       if overlapStart == nil { overlapStart = Date() }
       let error =
@@ -207,6 +219,8 @@ final class MixPlaybackTests: XCTestCase {
     }
     let elapsed = Date().timeIntervalSince(try XCTUnwrap(overlapStart))
     let plan = try XCTUnwrap(mix.plan)
+    XCTAssertLessThan(longestGap, 1.5)
+    print("AutoMix longest interval without new non-silent PCM buffers \(longestGap)s")
     XCTAssertEqual(plan.style, .exchange)
     XCTAssertEqual(plan.duration * out.edge.bpm / 60, 32, accuracy: 0.01)
     XCTAssertEqual(elapsed, plan.overlap, accuracy: 0.8)
@@ -214,6 +228,49 @@ final class MixPlaybackTests: XCTestCase {
     XCTAssertTrue(mix.renderedEQ)
     XCTAssertEqual(player.song?.id, b.id)
     print("AutoMix 137 to 132 BPM, observed overlap \(elapsed)s, max drift \(maxDrift)s")
+  }
+
+  @MainActor func testBluetoothMixKeepsPlayingWhenIncomingStalls() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    let first = dir.appending(path: "first.wav")
+    let second = dir.appending(path: "second.wav")
+    try write(120, to: first)
+    try write(124, to: second)
+    let a = try await store.install(first)
+    let b = try await store.install(second)
+    let outgoing = AVPlayer(url: store.file(a))
+    let mix = AutoMix(
+      outgoing: outgoing, from: store.file(a), to: store.file(b), song: a, next: b,
+      volume: 0.8, position: 0, steadyOutgoing: true
+    ) { XCTFail("Promoted a stalled player") }
+    defer { mix.cancel(); outgoing.pause() }
+    for _ in 0..<100 where mix.plan == nil { try await Task.sleep(for: .milliseconds(50)) }
+    let plan = try XCTUnwrap(mix.plan)
+    XCTAssertTrue(plan.matched)
+    XCTAssertEqual(plan.outgoingRate, 1)
+    XCTAssertEqual(plan.rate, 120.0 / 124, accuracy: 0.002)
+    await outgoing.seek(to: CMTime(seconds: plan.start - 2, preferredTimescale: 48000),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+    outgoing.play()
+    for _ in 0..<120 {
+      try await Task.sleep(for: .milliseconds(50))
+      mix.tick(mix.outgoingTime)
+      XCTAssertEqual(outgoing.rate, 1)
+      if mix.incoming.volume > 0.15 { break }
+    }
+    XCTAssertTrue(mix.canPromote)
+    XCTAssertGreaterThan(mix.incomingSignalBuffers, 0)
+    let before = mix.outgoingSignalBuffers
+    let time = mix.outgoingTime
+    mix.incoming.pause()
+    try await Task.sleep(for: .seconds(2))
+    XCTAssertFalse(mix.canPromote)
+    XCTAssertFalse(mix.active)
+    XCTAssertEqual(outgoing.volume, 0.8, accuracy: 0.001)
+    XCTAssertGreaterThan(mix.outgoingTime, time + 1.5)
+    XCTAssertGreaterThan(mix.outgoingSignalBuffers, before)
   }
 
   @MainActor func testLiveOverlapAndHandoff() async throws {

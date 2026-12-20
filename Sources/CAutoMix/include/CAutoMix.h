@@ -32,6 +32,7 @@ extern "C" {
 #endif
 MTAudioProcessingTapRef _Nullable am_create_tap(void) CF_RETURNS_RETAINED;
 int32_t am_filtered(MTAudioProcessingTapRef _Nonnull tap);
+uint64_t am_signal_buffers(MTAudioProcessingTapRef _Nonnull tap);
 void am_eq(MTAudioProcessingTapRef _Nonnull tap, AMGain gain);
 #ifdef __cplusplus
 }

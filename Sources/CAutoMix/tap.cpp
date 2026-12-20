@@ -16,8 +16,10 @@ struct Filter {
     Channel channels[8]{};
     AMGain last{1, 1, 1, 1};
     bool enabled = false;
+    std::atomic<uint64_t> signalBuffers{0};
     std::atomic<bool> filtered{false};
 };
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
 static_assert(std::atomic<float>::is_always_lock_free);
 
 Filter *state(MTAudioProcessingTapRef tap) {
@@ -45,7 +47,26 @@ void process(MTAudioProcessingTapRef tap, CMItemCount requested, MTAudioProcessi
         return;
     }
     auto &s = *state(tap);
-    if (!s.enabled || *frames <= 0)
+    if (*frames <= 0)
+        return;
+    // Check for signal even when the EQ is bypassed. A preroll can supply
+    // silence. For unsupported PCM formats rely on successful delivery.
+    bool signal = !s.enabled;
+    for (unsigned j = 0; !signal && j < buffers->mNumberBuffers; ++j) {
+        const auto &buf = buffers->mBuffers[j];
+        auto *samples = static_cast<const float *>(buf.mData);
+        if (!samples || buf.mDataByteSize < sizeof(float) * buf.mNumberChannels * size_t(*frames))
+            continue;
+        for (size_t i = 0; i < size_t(*frames) * buf.mNumberChannels; ++i) {
+            if (std::abs(samples[i]) > 0.00001f) {
+                signal = true;
+                break;
+            }
+        }
+    }
+    if (signal)
+        s.signalBuffers.fetch_add(1, std::memory_order_relaxed);
+    if (!s.enabled)
         return;
     AMGain end{1, s.low.load(), s.mid.load(), s.high.load()};
     if (end.low == 1 && end.mid == 1 && end.high == 1 && s.last.low == 1 && s.last.mid == 1 &&
@@ -94,6 +115,9 @@ MTAudioProcessingTapRef am_create_tap() {
 }
 int32_t am_filtered(MTAudioProcessingTapRef tap) {
     return state(tap)->filtered.load(std::memory_order_relaxed);
+}
+uint64_t am_signal_buffers(MTAudioProcessingTapRef tap) {
+    return state(tap)->signalBuffers.load(std::memory_order_relaxed);
 }
 void am_eq(MTAudioProcessingTapRef tap, AMGain gain) {
     auto &s = *state(tap);

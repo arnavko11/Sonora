@@ -60,9 +60,17 @@ import SwiftUI
           forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] event in
           guard let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-            reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            let change = AVAudioSession.RouteChangeReason(rawValue: reason)
           else { return }
-          Task { @MainActor in self?.pause() }
+          Task { @MainActor in
+            guard let self else { return }
+            if change == .oldDeviceUnavailable { self.pause() }
+            if change == .newDeviceAvailable || change == .oldDeviceUnavailable,
+              let mix = self.mix, !mix.active, mix.steadyOutgoing != self.bluetoothOutput
+            {
+              self.prepareNext()
+            }
+          }
         })
       audioEvents.append(
         notifications.addObserver(
@@ -130,12 +138,23 @@ import SwiftUI
     return store.library.songs[id]
   }
 
+  private var bluetoothOutput: Bool {
+    #if os(iOS)
+      AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+        [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+      }
+    #else
+      false
+    #endif
+  }
+
   private func prepareNext() {
     mix?.cancel()
     mix = nil
     guard autoMix, engine.currentItem != nil, let song, let next = nextSong else { return }
     mix = AutoMix(outgoing: engine, from: store.file(song), to: store.file(next),
-                  song: song, next: next, volume: volume, position: position) { [weak self] in self?.handoff() }
+                  song: song, next: next, volume: volume, position: position,
+                  steadyOutgoing: bluetoothOutput) { [weak self] in self?.handoff() }
   }
 
   private func resetMix() {
@@ -147,7 +166,7 @@ import SwiftUI
   }
 
   private func handoff() {
-    guard let mix, let plan = mix.plan, nextSong?.id == mix.id,
+    guard let mix, let plan = mix.plan, mix.canPromote, nextSong?.id == mix.id,
           let item = mix.incoming.currentItem, item.status == .readyToPlay else {
       step(1, ended: true)
       return
@@ -179,7 +198,7 @@ import SwiftUI
         guard let self, !Task.isCancelled, self.playing else { return }
         let t = Double(step) / 24
         let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
-        self.engine.rate = Float(rate)
+        self.engine.playImmediately(atRate: Float(rate))
         self.recovery = step == 24 ? nil : (recovery.rate, step)
       }
       self?.announce()
@@ -219,6 +238,7 @@ import SwiftUI
       return
     }
     let item = AVPlayerItem(url: store.file(song))
+    if autoMix { item.audioTimePitchAlgorithm = .timeDomain }
     engine.replaceCurrentItem(with: item)
     watch(item)
     if position > 0 { seek(position) } else { prepareNext() }

@@ -132,7 +132,7 @@ struct MixPlan: Sendable {
 
   private init(
     start: Double, cue: Double, duration: Double, ratio: Double = 1,
-    earliest: Double, style: Style, section: Bool = false
+    earliest: Double, style: Style, section: Bool = false, steadyOutgoing: Bool = false
   ) {
     self.start = start
     self.cue = cue
@@ -142,7 +142,7 @@ struct MixPlan: Sendable {
     // Move both decks to the geometric mean tempo. Leave a steady interval
     // for host-time scheduling. A late seek may leave no room for a ramp.
     let room = start - earliest - 0.8
-    leadIn = room >= 2 && ratio != 1 ? min(6, room) : 0
+    leadIn = !steadyOutgoing && room >= 2 && ratio != 1 ? min(6, room) : 0
     outgoingRate = leadIn > 0 ? 1 / sqrt(ratio) : 1
     self.ratio = ratio
   }
@@ -154,7 +154,8 @@ struct MixPlan: Sendable {
   }
 
   static func make(
-    out: MixProfile?, into: MixProfile?, length: Double, nextLength: Double, earliest: Double = 0
+    out: MixProfile?, into: MixProfile?, length: Double, nextLength: Double, earliest: Double = 0,
+    steadyOutgoing: Bool = false
   ) -> Self {
     let limit = min(length, nextLength) / 3
     let fade = min(6, limit, max(0.05, length - earliest))
@@ -163,7 +164,7 @@ struct MixPlan: Sendable {
     guard let out, let into else { return fallback }
     if let plan = sectionMix(
       out: out, into: into, length: length, nextLength: nextLength,
-      earliest: earliest)
+      earliest: earliest, steadyOutgoing: steadyOutgoing)
     {
       return plan
     }
@@ -190,7 +191,7 @@ struct MixPlan: Sendable {
         else { continue }
         let plan = Self(
           start: a.cue - duration, cue: b.cue, duration: duration, ratio: ratio,
-          earliest: earliest, style: blend ? .blend : .exchange)
+          earliest: earliest, style: blend ? .blend : .exchange, steadyOutgoing: steadyOutgoing)
         if abs(plan.rate - 1) <= 0.11 { return plan }
       }
     }
@@ -210,7 +211,7 @@ struct MixPlan: Sendable {
       if half >= 2, exit - half >= earliest, entry + half * ratio < nextLength / 2 {
         return Self(
           start: exit - half, cue: entry - half * ratio, duration: 2 * half,
-          ratio: ratio, earliest: earliest, style: .pivot)
+          ratio: ratio, earliest: earliest, style: .pivot, steadyOutgoing: steadyOutgoing)
       }
     }
 
@@ -248,7 +249,7 @@ struct MixPlan: Sendable {
 
   private static func sectionMix(
     out: MixProfile, into: MixProfile, length: Double,
-    nextLength: Double, earliest: Double
+    nextLength: Double, earliest: Double, steadyOutgoing: Bool
   ) -> Self? {
     guard length >= 45, nextLength >= 30 else { return nil }
     var best: Self?
@@ -289,7 +290,7 @@ struct MixPlan: Sendable {
         guard imbalance < 1, cue + 2 * half * ratio < nextLength / 2 else { continue }
         let plan = Self(
           start: a.boundary - half, cue: cue, duration: 2 * half, ratio: ratio,
-          earliest: earliest, style: style, section: true)
+          earliest: earliest, style: style, section: true, steadyOutgoing: steadyOutgoing)
         guard abs(plan.rate - 1) <= 0.11 else { continue }
         let quality = a.contrast + (lift ? b.contrast * 0.6 : 0)
         let cost = abs(ratio - 1) * 2 + imbalance * 0.15 + cue / nextLength * 0.25

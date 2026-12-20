@@ -7,6 +7,7 @@ import SonoraCore
 // pitch-preserving time stretch stay in AVFoundation, including in background.
 @MainActor final class AutoMix {
   let id: String
+  let steadyOutgoing: Bool
   let incoming: AVPlayer
   private let outgoing: AVPlayer
   private var outTap: MTAudioProcessingTap?
@@ -24,15 +25,18 @@ import SonoraCore
 
   init(
     outgoing: AVPlayer, from: URL, to: URL, song: Song, next: Song, volume: Double,
-    position: Double,
+    position: Double, steadyOutgoing: Bool,
     finish: @escaping () -> Void
   ) {
+    // On Bluetooth keep the audible stream at 1x. Match the beat on
+    // the muted player before scheduling it against the host clock.
+    self.steadyOutgoing = steadyOutgoing
     self.outgoing = outgoing
     self.volume = volume
     self.finish = finish
     id = next.id
     let item = AVPlayerItem(url: to)
-    item.audioTimePitchAlgorithm = .spectral
+    item.audioTimePitchAlgorithm = .timeDomain
     incoming = AVPlayer(playerItem: item)
     incoming.volume = 0
     incoming.automaticallyWaitsToMinimizeStalling = false
@@ -46,8 +50,7 @@ import SonoraCore
       let earliest = max(position, current.currentTime().seconds) + 0.35
       let plan = MixPlan.make(
         out: a, into: b, length: length, nextLength: nextLength,
-        earliest: earliest)
-      if plan.outgoingRate != 1 { current.audioTimePitchAlgorithm = .spectral }
+        earliest: earliest, steadyOutgoing: steadyOutgoing)
       if plan.usesEQ {
         let outTap = await Self.attach(to: current)
         let inTap = await Self.attach(to: item)
@@ -59,10 +62,9 @@ import SonoraCore
       guard await item.seek(to: cue, toleranceBefore: .zero, toleranceAfter: .zero),
         !Task.isCancelled, let player = self?.incoming
       else { return }
-      if player.status == .readyToPlay {
-        _ = await player.preroll(atRate: Float(plan.rate))
-      }
-      if !Task.isCancelled { self?.plan = plan }
+      guard player.status == .readyToPlay, await player.preroll(atRate: Float(plan.rate)),
+        !Task.isCancelled else { return }
+      self?.plan = plan
     }
   }
 
@@ -78,6 +80,19 @@ import SonoraCore
     item.audioMix = mix
     return tap
   }
+
+  var outgoingVolume: Float { outgoing.volume }
+  var outgoingSignalBuffers: UInt64 { outTap.map { am_signal_buffers($0) } ?? 0 }
+  var incomingSignalBuffers: UInt64 { inTap.map { am_signal_buffers($0) } ?? 0 }
+
+  private var incomingPlaying: Bool {
+    guard let plan, incoming.timeControlStatus == .playing,
+      incoming.currentTime().seconds > plan.cue,
+      inTap == nil || incomingSignalBuffers > 0 else { return false }
+    return true
+  }
+
+  var canPromote: Bool { active && progress > 0 && incomingPlaying }
 
   var renderedEQ: Bool {
     guard let outTap, let inTap else { return false }
@@ -123,7 +138,7 @@ import SonoraCore
     let speed = Float(plan.speed(at: sample))
     if speed != appliedSpeed {
       appliedSpeed = speed
-      outgoing.rate = speed
+      outgoing.playImmediately(atRate: speed)
     }
     guard remaining <= 0.6 else { return }
     let lead = max(0.04, remaining / plan.outgoingRate)
@@ -132,9 +147,9 @@ import SonoraCore
     let cue = plan.cue + max(0, lead - remaining / plan.outgoingRate) * plan.rate
     active = true
     setVolume(volume)
-    incoming.setRate(
-      Float(plan.rate), time: CMTime(seconds: cue, preferredTimescale: 48000),
-      atHostTime: when)
+    // Retain the prerolled buffers unless a late tick needs a different cue.
+    let target: CMTime = cue == plan.cue ? .invalid : CMTime(seconds: cue, preferredTimescale: 48000)
+    incoming.setRate(Float(plan.rate), time: target, atHostTime: when)
     runFade()
   }
 
@@ -152,11 +167,19 @@ import SonoraCore
     guard let plan else { return false }
     let time = outgoing.currentTime().seconds
     guard time.isFinite else { return true }
-    if incoming.currentItem?.status == .failed {
+    // The outgoing clock alone cannot tell us whether the second player
+    // started. Keep full gain during startup and abandon a missed beat
+    // instead of fading to a stalled item or promoting it at end of file.
+    let elapsed = time - plan.start
+    let incomingElapsed = (incoming.currentTime().seconds - plan.cue) / plan.ratio
+    if incoming.currentItem?.status == .failed || elapsed > 0.5 &&
+      (!incomingPlaying || incomingElapsed < elapsed - 0.5)
+    {
       cancel()
       return false
     }
-    progress = min(1, max(0, (time - plan.start) / plan.duration))
+    guard elapsed > 0, incomingPlaying else { return true }
+    progress = min(1, elapsed / plan.duration)
     setVolume(volume)
     if progress >= 1 {
       finish()
@@ -197,6 +220,5 @@ import SonoraCore
     outgoing.pause()
     progress = 1
     setVolume(volume)
-    incoming.automaticallyWaitsToMinimizeStalling = true
   }
 }
