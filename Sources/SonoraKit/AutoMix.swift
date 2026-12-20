@@ -81,8 +81,17 @@ import SonoraCore
   func setVolume(_ value: Double) {
     volume = value
     let swap: Int32 = plan?.matched == true && outTap != nil && inTap != nil ? 1 : 0
-    let a = am_gain(Float(progress), 0, swap)
-    let b = am_gain(Float(progress), 1, swap)
+    // For a section change, keep the outgoing groove until the pickup,
+    // then exchange bass over one beat centered on the new downbeat.
+    let section = plan?.section == true
+    let t = Float(section ? progress * progress * (3 - 2 * progress) : progress)
+    var a = am_gain(t, 0, swap)
+    var b = am_gain(t, 1, swap)
+    if section && swap != 0 {
+      let bass = Float(min(1, max(0, 0.5 + 8 * (progress - 0.5))))
+      a.low = 1 - bass
+      b.low = bass
+    }
     outgoing.volume = Float(value) * a.gain
     incoming.volume = Float(value) * b.gain
     if let outTap { am_eq(outTap, a) }

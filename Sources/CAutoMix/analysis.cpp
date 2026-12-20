@@ -66,7 +66,7 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
     if (!x || !(sr >= 4000 && sr <= 48000) || n < sr * 4 || n > sr * 30)
         return out;
     int hop = int(round(sr * .01)), count = n / hop;
-    std::vector<double> energy(count), flux(count);
+    std::vector<double> energy(count), bass(count), flux(count);
     double sum = 0;
     double low = 0, mid = 0, previous[3] = {};
     double bassPole = 1 - exp(-2 * M_PI * 160 / sr), treblePole = 1 - exp(-2 * M_PI * 1600 / sr);
@@ -83,6 +83,7 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
         }
         sum += power;
         energy[i] = sqrt(power / hop);
+        bass[i] = bands[0] / hop;
         for (int k = 0; k < 3; ++k) {
             double level = sqrt(bands[k] / hop);
             if (i)
@@ -173,6 +174,37 @@ AMWindow am_analyze(const float *x, int32_t n, double sr, int32_t intro) {
         phase = 0;
     out.phase = phase * hop / sr;
     out.bpm = 60 * sr / (period * hop);
+    // Look for a sustained change across a beat, not just one quiet hit.
+    // Compare two bars on each side. Both bars must support the change.
+    struct Bar { double rms, low; };
+    auto bar = [&](double start) {
+        int first = int(round(start)), last = int(round(start + 4 * period));
+        double power = 0, lowPower = 0;
+        for (int i = first; i < last; ++i) {
+            power += energy[i] * energy[i];
+            lowPower += bass[i];
+        }
+        return Bar{sqrt(power / (last - first)), sqrt(lowPower / (last - first))};
+    };
+    for (double t = phase + 8 * period; t + 8 * period <= count; t += period) {
+        Bar a = bar(t - 8 * period), b = bar(t - 4 * period);
+        Bar c = bar(t), d = bar(t + 4 * period);
+        if (intro) {
+            std::swap(a, d);
+            std::swap(b, c);
+        }
+        double loud = std::min(a.rms, b.rms);
+        if (loud < .55 * out.rms) continue;
+        double drop = 1 - std::max(c.rms, d.rms) / loud;
+        double bassDrop = 1 - std::max(c.low, d.low) / std::max(.0001, std::min(a.low, b.low));
+        if (drop < .12 || bassDrop < 0) continue;
+        double strength = .7 * drop + .3 * bassDrop;
+        if (strength > out.contrast) {
+            out.contrast = strength;
+            out.boundary = t * hop / sr;
+            out.loudRMS = loud;
+        }
+    }
     // TransitionPointFinder energy, phrase, position and trend scoring.
     // Limit head/tail trimming to two seconds.
     double lowest = 1e9;

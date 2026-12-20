@@ -17,6 +17,16 @@ final class AutoMixTests: XCTestCase {
       XCTAssertEqual(window.phase, 0.2, accuracy: 0.02)
       XCTAssertEqual(window.camelot, 20)  // C major (8B)
       XCTAssertGreaterThan(window.rms, 0.05)
+      XCTAssertLessThan(window.contrast, 0.25)
+      if bpm == 120 {
+        // A single missing kick must not be mistaken for a breakdown.
+        for i in 96000..<102000 { samples[i] = 0 }
+        XCTAssertLessThan(am_analyze(samples, Int32(samples.count), 12000, 0).contrast, 0.25)
+        for i in 98400..<samples.count { samples[i] *= 0.22 }
+        let section = am_analyze(samples, Int32(samples.count), 12000, 0)
+        XCTAssertGreaterThan(section.contrast, 0.6)
+        XCTAssertEqual(section.boundary, 8.2, accuracy: 0.55)
+      }
     }
   }
 

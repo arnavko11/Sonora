@@ -7,6 +7,7 @@ extern "C" {
 // One bounded mono window. Period and phase describe the local beat grid.
 typedef struct {
     double bpm, phase, confidence, rms, cue;
+    double boundary, contrast, loudRMS; // beat-aligned change between sections
     int32_t camelot; // 1...12 minor, 13...24 major, 0 unknown
 } AMWindow;
 #ifdef __APPLE__

@@ -6,9 +6,11 @@ import XCTest
 
 final class MixPlaybackTests: XCTestCase {
   // Write actual PCM files and import them via the same path as the library.
-  private func write(_ bpm: Double, to url: URL) throws {
+  private func write(
+    _ bpm: Double, to url: URL, seconds: Int = 18, level: (Double) -> Float = { _ in 1 }
+  ) throws {
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
-    let frames: AVAudioFrameCount = 48000 * 18
+    let frames = AVAudioFrameCount(48000 * seconds)
     let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     pcm.frameLength = frames
     let samples = try XCTUnwrap(pcm.floatChannelData)[0]
@@ -17,7 +19,7 @@ final class MixPlaybackTests: XCTestCase {
       let beat = (t - 0.2).truncatingRemainder(dividingBy: 60 / bpm)
       let kick = beat < 0 ? 0 : 0.5 * exp(-20 * beat) * sin(2 * .pi * 80 * beat)
       let chord = sin(1643.85 * t) + sin(2071.1 * t) + sin(2463.0 * t)
-      samples[i] = Float(kick + 0.08 * chord)
+      samples[i] = Float(kick + 0.08 * chord) * level(t)
     }
     try AVAudioFile(forWriting: url, settings: format.settings).write(from: pcm)
   }
@@ -32,7 +34,7 @@ final class MixPlaybackTests: XCTestCase {
     let a = try await analyzer.analyze(file, intro: false)
     try FileManager.default.removeItem(at: file)
     let cached = try await analyzer.analyze(file, intro: false)
-    XCTAssertEqual(a.cue, cached.cue)
+    XCTAssertEqual(a.edge.cue, cached.edge.cue)
     let other = dir.appending(path: "b.wav")
     try write(90, to: other)
     let b = try await analyzer.analyze(other, intro: true)
@@ -42,6 +44,51 @@ final class MixPlaybackTests: XCTestCase {
       XCTAssertEqual(plan.rate, 1)
       XCTAssertEqual(plan.start, 15)
     }
+  }
+
+  @MainActor func testMidSongBreakMeetsPickup() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try Store(directory: dir, memory: true)
+    let first = dir.appending(path: "break.wav")
+    let second = dir.appending(path: "lift.wav")
+    try write(120, to: first, seconds: 64) { $0 < 36.2 ? 1 : 0.22 }
+    try write(124, to: second, seconds: 64) { $0 < 0.2 + 16 * 60.0 / 124 ? 0.22 : 1 }
+    let a = try await store.install(first)
+    let b = try await store.install(second)
+    let out = try await MixAnalyzer.shared.analyze(store.file(a), intro: false)
+    let into = try await MixAnalyzer.shared.analyze(store.file(b), intro: true)
+    let plan = MixPlan.make(out: out, into: into, length: a.duration, nextLength: b.duration)
+    XCTAssertTrue(plan.section)
+    XCTAssertEqual(plan.start, 34.2, accuracy: 0.1)
+    XCTAssertEqual(plan.cue, 0.2 + 12 * 60.0 / 124, accuracy: 0.1)
+    XCTAssertFalse(
+      MixPlan.make(out: out, into: into, length: 64, nextLength: 64, earliest: 36).section)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    let player = Player(store, defaults: defaults)
+    defer { player.pause() }
+    player.autoMix = true
+    player.play([a, b], at: a.id)
+    player.seek(31)
+    let mix = try XCTUnwrap(player.mix)
+    var sawOverlap = false
+    var lastOutgoing = 0.0
+    for _ in 0..<140 {
+      try await Task.sleep(for: .milliseconds(100))
+      if player.queue.index == 1 { break }
+      lastOutgoing = player.position
+      if mix.active && mix.incoming.volume > 0.1 && mix.incoming.volume < 0.95 {
+        sawOverlap = true
+      }
+    }
+    XCTAssertTrue(sawOverlap)
+    XCTAssertEqual(lastOutgoing, 38.2, accuracy: 0.7)
+    XCTAssertTrue(mix.renderedEQ)
+    XCTAssertEqual(player.song?.id, b.id)
+    XCTAssertEqual(player.position, plan.cue + plan.duration * plan.rate, accuracy: 0.6)
+    print(
+      "AutoMix last outgoing position \(lastOutgoing) of \(a.duration)s, incoming at \(player.position)s"
+    )
   }
 
   @MainActor func testLiveOverlapAndHandoff() async throws {

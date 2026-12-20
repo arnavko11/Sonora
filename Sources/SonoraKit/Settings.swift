@@ -177,7 +177,7 @@ struct SettingsView: View {
       Section("Playback") {
         Slider(value: $player.volume) { Text("Playback volume") }
         Toggle("AutoMix", isOn: $player.autoMix)
-        Text("Match beats and blend tracks on this device. Songs that don’t match crossfade instead.").font(.caption).foregroundStyle(.secondary)
+        Text("AutoMix can switch songs mid-track when the beat and energy line up. Otherwise it blends near the end. Analysis stays on this device.").font(.caption).foregroundStyle(.secondary)
       }
       #if os(macOS)
         Section("Importing • Spotify and spotDL") {
