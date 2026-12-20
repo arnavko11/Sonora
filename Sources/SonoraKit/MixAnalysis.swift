@@ -37,13 +37,13 @@ actor MixAnalyzer {
   static let shared = MixAnalyzer()
   let directory: URL
 
-  init(directory: URL = URL.cachesDirectory.appending(path: "Sonora/AutoMix-v4")) {
+  init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Sonora/AutoMix-v4")) {
     self.directory = directory
   }
 
   func analyze(_ url: URL, intro: Bool) throws -> MixProfile {
     try Task.checkCancellation()
-    let cache = directory.appending(path: url.lastPathComponent + (intro ? ".in" : ".out"))
+    let cache = directory.appendingPathComponent(url.lastPathComponent + (intro ? ".in" : ".out"))
     if let data = try? Data(contentsOf: cache),
       let saved = try? JSONDecoder().decode(MixProfile.self, from: data)
     {

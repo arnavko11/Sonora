@@ -128,7 +128,7 @@ import SonoraCore
     fade = Task { [weak self] in
       while !Task.isCancelled {
         guard let delay = self?.advance() else { return }
-        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+        do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) } catch { return }
       }
     }
   }

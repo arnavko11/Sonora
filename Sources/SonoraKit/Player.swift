@@ -3,14 +3,38 @@ import MediaPlayer
 import SonoraCore
 import SwiftUI
 
-@MainActor @Observable final class Player {
+#if !SONORA_IOS15
+@Observable
+#endif
+@MainActor final class Player {
   let store: Store
-  @ObservationIgnored let output: AudioOutput
-  @ObservationIgnored private var engine: Deck
-  @ObservationIgnored private var loaded = false
-  @ObservationIgnored private(set) var mix: AutoMix?
-  @ObservationIgnored private var recovery: (rate: Double, step: Int)?
-  @ObservationIgnored private var ramp: Task<Void, Never>?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  let output: AudioOutput
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var engine: Deck
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var loaded = false
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private(set) var mix: AutoMix?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var recovery: (rate: Double, step: Int)?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var ramp: Task<Void, Never>?
+  #if SONORA_IOS15
+  @Published
+  #endif
   var autoMix = false {
     didSet {
       defaults.set(autoMix, forKey: "autoMix")
@@ -18,12 +42,24 @@ import SwiftUI
       prepareNext()
     }
   }
-  @ObservationIgnored private var observer: Task<Void, Never>?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var observer: Task<Void, Never>?
   private var audioEvents: [NSObjectProtocol] = []
   private var resumeAfterInterruption = false
   private var commands: [(MPRemoteCommand, Any)] = []
-  @ObservationIgnored private var pendingPlays: [String: (date: Date, count: Int)] = [:]
-  @ObservationIgnored private var historySave: Task<Void, Never>?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var pendingPlays: [String: (date: Date, count: Int)] = [:]
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var historySave: Task<Void, Never>?
+  #if SONORA_IOS15
+  @Published
+  #endif
   var queue = Queue() {
     didSet {
       guard autoMix, oldValue.current == queue.current, oldValue.index == queue.index,
@@ -31,7 +67,13 @@ import SwiftUI
       prepareNext()
     }
   }
+  #if SONORA_IOS15
+  @Published
+  #endif
   var playing = false
+  #if SONORA_IOS15
+  @Published
+  #endif
   var volume = 1.0 {
     didSet {
       if let mix { mix.setVolume(volume) } else { engine.volume = Float(volume) }
@@ -39,6 +81,9 @@ import SwiftUI
   }
   var song: Song? { queue.current.flatMap { store.library.songs[$0] } }
   // The transport observes the rendered frame position. Only progress views need those updates.
+  #if SONORA_IOS15
+  @Published
+  #endif
   private(set) var position: Double = 0
   let defaults: UserDefaults
   init(_ store: Store, defaults: UserDefaults = .standard) {
@@ -136,7 +181,7 @@ import SwiftUI
     observer?.cancel()
     observer = Task { [weak self] in
       while !Task.isCancelled {
-        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        do { try await Task.sleep(nanoseconds: UInt64(100) * 1_000_000) } catch { return }
         guard let self, self.playing else { return }
         let time = self.engine.seconds
         let save = Int(self.position) != Int(time)
@@ -206,7 +251,7 @@ import SwiftUI
     guard let recovery, playing else { return }
     ramp = Task { [weak self] in
       for step in (recovery.step + 1)...24 {
-        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        do { try await Task.sleep(nanoseconds: UInt64(250) * 1_000_000) } catch { return }
         guard let self, !Task.isCancelled, self.playing else { return }
         let t = Double(step) / 24
         let rate = recovery.rate + (1 - recovery.rate) * t * t * (3 - 2 * t)
@@ -313,7 +358,7 @@ import SwiftUI
     pendingPlays[id] = (Date(), (pendingPlays[id]?.count ?? 0) + 1)
     historySave?.cancel()
     historySave = Task { [weak self] in
-      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      do { try await Task.sleep(nanoseconds: UInt64(350) * 1_000_000) } catch { return }
       self?.saveHistory()
     }
   }
@@ -428,4 +473,8 @@ import SwiftUI
   typealias PlatformImage = NSImage
 #else
   typealias PlatformImage = UIImage
+#endif
+
+#if SONORA_IOS15
+extension Player: ObservableObject {}
 #endif

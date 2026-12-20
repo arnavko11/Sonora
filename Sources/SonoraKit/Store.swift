@@ -2,9 +2,11 @@ import AVFoundation
 import CryptoKit
 import ImageIO
 import SonoraCore
-import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+
+#if !SONORA_IOS15
+import SwiftData
 
 @Model final class Record {
   @Attribute(.unique) var key: String
@@ -14,6 +16,8 @@ import UniformTypeIdentifiers
     self.payload = payload
   }
 }
+
+#endif
 
 enum Media {
   static func hash(_ file: URL) throws -> String {
@@ -80,23 +84,51 @@ enum Media {
   }
 }
 
-@MainActor @Observable public final class Store {
+#if !SONORA_IOS15
+@Observable
+#endif
+@MainActor public final class Store {
+  #if SONORA_IOS15
+  @Published
+  #endif
   var library = Library() {
     didSet {
       sortedSongs = nil
       albumIndex = nil
     }
   }
-  @ObservationIgnored private var sortedSongs: [Song]?
-  @ObservationIgnored private var albumIndex: AlbumIndex?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var sortedSongs: [Song]?
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var albumIndex: AlbumIndex?
+  #if SONORA_IOS15
+  @Published
+  #endif
   var error: String?
+  #if SONORA_IOS15
+  @Published
+  #endif
   var status = ""
-  @ObservationIgnored private var lookups: [String: Task<Void, Never>] = [:]
+  #if !SONORA_IOS15
+  @ObservationIgnored
+  #endif
+  private var lookups: [String: Task<Void, Never>] = [:]
+  #if SONORA_IOS15
+  @Published
+  #endif
   var lyricsState: [String: String] = [:]
   let root: URL
+  #if SONORA_IOS15
+  private let database: PhoneDatabase
+  #else
   private let database: ModelContainer
   private var records: [String: Record] = [:]
   private let encoder = JSONEncoder()
+  #endif
   // Observe library even on a cache hit. Navigation and playback ticks can
   // re-evaluate these views many times without changing the library.
   var songs: [Song] {
@@ -114,14 +146,18 @@ enum Media {
     return index
   }
   init(
-    directory: URL = URL.applicationSupportDirectory.appending(path: "SONORA"), memory: Bool = false
+    directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SONORA"), memory: Bool = false
   ) throws {
     root = directory
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    #if SONORA_IOS15
+    database = try PhoneDatabase(directory: root, memory: memory)
+    library = try database.read()
+    #else
     let config =
       memory
       ? ModelConfiguration(isStoredInMemoryOnly: true)
-      : ModelConfiguration(url: directory.appending(path: "Library.store"), cloudKitDatabase: .none)
+      : ModelConfiguration(url: directory.appendingPathComponent("Library.store"), cloudKitDatabase: .none)
     database = try ModelContainer(for: Record.self, configurations: config)
     database.mainContext.autosaveEnabled = false
     let decoder = JSONDecoder()
@@ -134,13 +170,17 @@ enum Media {
       guard song.valid, song.id == key else { throw Problem.invalid }
       library.songs[key] = song
     }
+    #endif
     library.migrateAlbumSelections()
   }
-  func file(_ song: Song) -> URL { root.appending(path: song.id + "." + song.ext) }
-  func partial(_ song: Song) -> URL { root.appending(path: song.id + ".partial") }
+  func file(_ song: Song) -> URL { root.appendingPathComponent(song.id + "." + song.ext) }
+  func partial(_ song: Song) -> URL { root.appendingPathComponent(song.id + ".partial") }
   func commit(_ change: (inout Library) -> Void) throws {
     var next = library
     change(&next)
+    #if SONORA_IOS15
+    try database.save(next, replacing: library)
+    #else
     let context = database.mainContext
     var index = records
     func write<T: Encodable>(_ key: String, _ value: T) throws {
@@ -163,19 +203,20 @@ enum Media {
       try write("library", header)
       try context.save()
       records = index
-      for id in Array(lyricsState.keys) {
-        if next.songs[id] == nil || library.songs[id]?.title != next.songs[id]?.title
-          || library.songs[id]?.artist != next.songs[id]?.artist
-        {
-          lookups.removeValue(forKey: id)?.cancel()
-          lyricsState[id] = nil
-        }
-      }
-      library = next
     } catch {
       context.rollback()
       throw error
     }
+    #endif
+    for id in Array(lyricsState.keys) {
+      if next.songs[id] == nil || library.songs[id]?.title != next.songs[id]?.title
+        || library.songs[id]?.artist != next.songs[id]?.artist
+      {
+        lookups.removeValue(forKey: id)?.cancel()
+        lyricsState[id] = nil
+      }
+    }
+    library = next
   }
   func update(_ change: (inout Library) -> Void) {
     do { try commit(change) } catch { self.error = error.localizedDescription }
@@ -188,7 +229,7 @@ enum Media {
     }
   }
   func install(_ url: URL, spotify: String? = nil, list: UUID? = nil) async throws -> Song {
-    let staging = root.appending(path: UUID().uuidString).appendingPathExtension(url.pathExtension)
+    let staging = root.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension)
     defer { try? FileManager.default.removeItem(at: staging) }
     try await Task.detached { try FileManager.default.copyItem(at: url, to: staging) }.value
     var song = try await Media.extract(staging)
@@ -280,3 +321,7 @@ enum Media {
     return task
   }
 }
+
+#if SONORA_IOS15
+extension Store: ObservableObject {}
+#endif

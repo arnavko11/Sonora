@@ -26,24 +26,57 @@ struct TrustedDevice: Codable {
   }
 }
 
-@Observable @MainActor final class Sync {
+#if !SONORA_IOS15
+@Observable
+#endif
+@MainActor final class Sync {
   static let service = "_sonora._tcp"
   let store: Store
+  #if SONORA_IOS15
+  @Published
+  #endif
   var status = "Disconnected"
+  #if SONORA_IOS15
+  @Published
+  #endif
   var peer = ""
+  #if SONORA_IOS15
+  @Published
+  #endif
   private(set) var request: PairingRequest?
+  #if SONORA_IOS15
+  @Published
+  #endif
   private(set) var confirming = false
+  #if SONORA_IOS15
+  @Published
+  #endif
   private(set) var trusted: TrustedDevice?
   var connecting: Bool { wire != nil && peer.isEmpty }
   private var localApproval: CheckedContinuation<Void, Error>?
   private var approved = false
   private var autoJoin = true
+  #if SONORA_IOS15
+  @Published
+  #endif
   var nearby: [NWEndpoint] = []
+  #if SONORA_IOS15
+  @Published
+  #endif
   var pending: Set<String> = []
+  #if SONORA_IOS15
+  @Published
+  #endif
   var busy = false
+  #if SONORA_IOS15
+  @Published
+  #endif
   var enabled = false
   private var listener: NWListener?
   private var browser: NWBrowser?
+  #if SONORA_IOS15
+  @Published
+  #endif
   private var wire: Wire?
   private var retry: Task<Void, Never>?
   private var attempts = 0
@@ -163,6 +196,9 @@ struct TrustedDevice: Codable {
     status = "Disconnected"
   }
 
+  #if SONORA_IOS15
+  @Published
+  #endif
   private(set) var pairingLocked = false
 
   @discardableResult
@@ -271,8 +307,8 @@ struct TrustedDevice: Codable {
     }
     connection.start(queue: network)
     Task {
-      try? await Task.sleep(for: .seconds(15))
-      if wire === channel && request != nil { try? await Task.sleep(for: .seconds(60)) }
+      try? await Task.sleep(nanoseconds: UInt64(15) * 1_000_000_000)
+      if wire === channel && request != nil { try? await Task.sleep(nanoseconds: UInt64(60) * 1_000_000_000) }
       if wire === channel && peer.isEmpty {
         let pairing = request != nil
         fail(channel, Problem.disconnected)
@@ -321,7 +357,7 @@ struct TrustedDevice: Codable {
     if let endpoint, enabled, autoJoin, trusted != nil, attempts < 3 {
       attempts += 1
       retry = Task {
-        do { try await Task.sleep(for: .seconds(3 * attempts)) } catch { return }
+        do { try await Task.sleep(nanoseconds: UInt64(3 * attempts) * 1_000_000_000) } catch { return }
         if wire == nil && enabled { join(endpoint) }
       }
     }
@@ -433,3 +469,7 @@ struct TrustedDevice: Codable {
     busy = false
   }
 }
+
+#if SONORA_IOS15
+extension Sync: ObservableObject {}
+#endif

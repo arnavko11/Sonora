@@ -137,7 +137,7 @@ private final class Decoder {
         while more {
           try Task.checkCancellation()
           if am_space(stream.buffer) < 8192 {
-            try await Task.sleep(for: .milliseconds(180))
+            try await Task.sleep(nanoseconds: UInt64(180) * 1_000_000)
             continue
           }
           more = try autoreleasepool { try decoder.fill(stream) }
@@ -158,9 +158,9 @@ private final class Decoder {
       // signaling the transport, including a partial last packet.
       do {
         while am_space(stream.buffer) < 48000 * 4 {
-          try await Task.sleep(for: .milliseconds(25))
+          try await Task.sleep(nanoseconds: UInt64(25) * 1_000_000)
         }
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(nanoseconds: UInt64(80) * 1_000_000)
         await self?.ended(failed: false)
       } catch { return }
     }
