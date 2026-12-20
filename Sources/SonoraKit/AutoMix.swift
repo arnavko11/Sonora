@@ -156,14 +156,17 @@ import SonoraCore
   private func runFade() {
     fade?.cancel()
     fade = Task { [weak self] in
+      // A resume starts a fresh observation window. AVPlayer may still
+      // report .paused on the first few ticks after playImmediately.
+      var waitingSince: Double?
       while !Task.isCancelled {
-        guard self?.advance() == true else { return }
+        guard self?.advance(waitingSince: &waitingSince) == true else { return }
         do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
       }
     }
   }
 
-  private func advance() -> Bool {
+  private func advance(waitingSince: inout Double?) -> Bool {
     guard let plan else { return false }
     let time = outgoing.currentTime().seconds
     guard time.isFinite else { return true }
@@ -172,13 +175,19 @@ import SonoraCore
     // instead of fading to a stalled item or promoting it at end of file.
     let elapsed = time - plan.start
     let incomingElapsed = (incoming.currentTime().seconds - plan.cue) / plan.ratio
-    if incoming.currentItem?.status == .failed || elapsed > 0.5 &&
-      (!incomingPlaying || incomingElapsed < elapsed - 0.5)
-    {
+    if incoming.currentItem?.status == .failed {
       cancel()
       return false
     }
-    guard elapsed > 0, incomingPlaying else { return true }
+    guard elapsed > 0 else { return true }
+    guard incomingPlaying, incomingElapsed >= elapsed - 0.5 else {
+      let since = waitingSince ?? time
+      waitingSince = since
+      if time - since < 0.35 { return true }
+      cancel()
+      return false
+    }
+    waitingSince = nil
     progress = min(1, elapsed / plan.duration)
     setVolume(volume)
     if progress >= 1 {
